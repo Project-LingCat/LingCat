@@ -1,0 +1,46 @@
+<div align="center">
+  <h1>LingCat</h1>
+</div>
+<br>
+
+A lightweight and user-friendly IM project for everyone. Everything was rewritten in C#.
+
+为每个人设计的一个轻量且用户友好的即时通讯项目. 相较上个版本, 本项目全部使用 C# 重写.
+
+This repo contains v1.x source code, and it's still working in progress.
+
+本仓库包含 v1.x 的源代码, 并且仍在开发中.
+
+### Project Structure 项目框架
+
+```
+LingCat
+├── src
+│   ├── Client (WIP)
+│   ├── Plugin
+│   │   ├── LingCat.Plugin.Abstractions (服务端插件抽象层)
+│   │   ├── LingCat.Plugin.Host (服务端插件宿主)
+│   │   └── LingCat.Plugin.SDK (服务端插件开发框架)
+│   ├── Server
+│   │   ├── LingCat.Contracts (服务端内部契约)
+│   │   ├── LingCat.Core (服务端核心)
+│   │   ├── LingCat.Infrastructure (基础设施实现: 数据库、缓存、存储, etc.)
+│   │   ├── LingCat.Server (服务端)
+│   │   └── Modules
+│   │       ├── LingCat.Modules.Calls (通话, 视频, 或会议功能)
+│   │       ├── LingCat.Modules.Chat (会话管理: 私聊、群组会话等)
+│   │       ├── LingCat.Modules.Groups (群组)
+│   │       ├── LingCat.Modules.Media (媒体)
+│   │       ├── LingCat.Modules.Messaging (消息收发)
+│   │       ├── LingCat.Modules.Notifications (通知)
+│   │       ├── LingCat.Modules.Presence (在线状态)
+│   │       └── LingCat.Modules.Users (用户管理)
+│   └── Shared
+│       ├── LingCat.Protocol (客户端与服务端通信协议)
+│       └── LingCat.Shared.Contracts (客户端与服务端共享契约)
+└── tests
+    ├── LingCat.IntegrationTests
+    ├── LingCat.PluginTests
+    ├── LingCat.ProtocolTests
+    └── LingCat.UnitTests
+```

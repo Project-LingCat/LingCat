@@ -1,0 +1,34 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/Plugin/">
+    <Project Path="src/Plugin/LingCat.Plugin.Abstractions/LingCat.Plugin.Abstractions.csproj" />
+    <Project Path="src/Plugin/LingCat.Plugin.Host/LingCat.Plugin.Host.csproj" />
+    <Project Path="src/Plugin/LingCat.Plugin.SDK/LingCat.Plugin.SDK.csproj" />
+  </Folder>
+  <Folder Name="/src/Server/">
+    <Project Path="src/Server/LingCat.Contracts/LingCat.Contracts.csproj" />
+    <Project Path="src/Server/LingCat.Core/LingCat.Core.csproj" />
+    <Project Path="src/Server/LingCat.Infrastructure/LingCat.Infrastructure.csproj" />
+    <Project Path="src/Server/LingCat.Server/LingCat.Server.csproj" />
+  </Folder>
+  <Folder Name="/src/Server/Modules/">
+    <Project Path="src/Server/Modules/LingCat.Modules.Calls/LingCat.Modules.Calls.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Chat/LingCat.Modules.Chat.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Groups/LingCat.Modules.Groups.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Media/LingCat.Modules.Media.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Messaging/LingCat.Modules.Messaging.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Notifications/LingCat.Modules.Notifications.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Presence/LingCat.Modules.Presence.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Users/LingCat.Modules.Users.csproj" />
+  </Folder>
+  <Folder Name="/src/Shared/">
+    <Project Path="src/Shared/LingCat.Protocol/LingCat.Protocol.csproj" />
+    <Project Path="src/Shared/LingCat.Shared.Contracts/LingCat.Shared.Contracts.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LingCat.IntegrationTests/LingCat.IntegrationTests.csproj" />
+    <Project Path="tests/LingCat.PluginTests/LingCat.PluginTests.csproj" />
+    <Project Path="tests/LingCat.ProtocolTests/LingCat.ProtocolTests.csproj" />
+    <Project Path="tests/LingCat.UnitTests/LingCat.UnitTests.csproj" />
+  </Folder>
+</Solution>

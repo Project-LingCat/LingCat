@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\LingCat.Core\LingCat.Core.csproj" />
+    <ProjectReference Include="..\LingCat.Contracts\LingCat.Contracts.csproj" />
+    <ProjectReference Include="..\LingCat.Infrastructure\LingCat.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\Shared\LingCat.Protocol\LingCat.Protocol.csproj" />
+    <ProjectReference Include="..\..\Plugin\LingCat.Plugin.Host\LingCat.Plugin.Host.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 
 using LingCat.Infrastructure.Persistence;
 using LingCat.Modules.Chat.Application;
+using LingCat.Modules.Messaging.Application;
 using LingCat.Server.Transport;
 
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +33,7 @@ builder.Services.AddSingleton<ConfiguredAccounts>();
 builder.Services.AddDbContextFactory<LingCatDbContext>(options => options.UseSqlite(
     builder.Configuration.GetConnectionString("LingCat") ?? "Data Source=lingcat.db;Foreign Keys=True"));
 builder.Services.AddSingleton<IDirectChatStore, SqliteDirectChatStore>();
+builder.Services.AddSingleton<IChatMessageStore, SqliteChatMessageStore>();
 
 var app = builder.Build();
 app.Services.GetRequiredService<ConfiguredAccounts>();

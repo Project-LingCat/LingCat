@@ -78,6 +78,102 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Messages_can_be_retried_and_read_after_reconnecting()
+    {
+        using var http = CreateClient();
+        using var session = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var chatId = await OpenSelfChatAsync(session);
+        var first = new PackageRequest
+        {
+            SendChatMessage = new SendChatMessageRequest
+            {
+                ChatId = chatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "第一条消息"
+            }
+        };
+        var saved = (await session.SendAsync(first)).SendChatMessage.Message;
+        Assert.Equal(1, saved.Sequence);
+        Assert.Equal(_user.ToString("D"), saved.SenderId);
+        Assert.Equal(first.SendChatMessage.Text, saved.Text);
+
+        using var reconnected = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        await reconnected.SendAsync(Login(_user, _loginKey));
+        Assert.Equal(saved, (await reconnected.SendAsync(first)).SendChatMessage.Message);
+        var changed = first.Clone();
+        changed.SendChatMessage.Text = "不同正文";
+        Assert.Equal(RpcError.Conflict, (await reconnected.SendAsync(changed)).Error.Code);
+
+        var second = first.Clone();
+        second.SendChatMessage.ClientMessageId = Guid.NewGuid().ToString("D");
+        second.SendChatMessage.Text = "第二条消息";
+        var savedSecond = (await reconnected.SendAsync(second)).SendChatMessage.Message;
+        Assert.Equal(2, savedSecond.Sequence);
+
+        var read = new PackageRequest { GetChatMessages = new GetChatMessagesRequest { ChatId = chatId, Limit = 1 } };
+        var firstPage = (await reconnected.SendAsync(read)).GetChatMessages;
+        Assert.Equal(saved, Assert.Single(firstPage.Messages));
+        Assert.True(firstPage.HasMore);
+        read.GetChatMessages.AfterSequence = firstPage.NextAfterSequence;
+        var next = (await reconnected.SendAsync(read)).GetChatMessages;
+        Assert.Equal(savedSecond, Assert.Single(next.Messages));
+        Assert.False(next.HasMore);
+        read.GetChatMessages.AfterSequence = next.NextAfterSequence;
+        var empty = (await reconnected.SendAsync(read)).GetChatMessages;
+        Assert.Empty(empty.Messages);
+        Assert.Equal(2, empty.NextAfterSequence);
+
+        var summary = (await reconnected.SendAsync(new PackageRequest
+        {
+            QueryChatInfo = new QueryChatInfoRequest { ChatId = chatId }
+        })).QueryChatInfo.Chat;
+        Assert.Equal(savedSecond.MessageId, summary.LastMessageId);
+        Assert.Equal(savedSecond.Sequence, summary.LastMessageSequence);
+
+        using var other = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        Assert.Equal(RpcError.Unauthenticated, (await other.SendAsync(read)).Error.Code);
+        await other.SendAsync(Login(_otherUser, _otherLoginKey));
+        Assert.Equal(RpcError.NotFound, (await other.SendAsync(read)).Error.Code);
+        Assert.Equal(RpcError.NotFound, (await other.SendAsync(second)).Error.Code);
+    }
+
+    [Fact]
+    public async Task Concurrent_sessions_assign_unique_sequences_and_deduplicate_retries()
+    {
+        using var http = CreateClient();
+        using var first = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        using var second = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var chatId = await OpenSelfChatAsync(first);
+        await second.SendAsync(Login(_user, _loginKey));
+
+        PackageRequest Send() => new()
+        {
+            SendChatMessage = new SendChatMessageRequest
+            {
+                ChatId = chatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "并发消息"
+            }
+        };
+
+        var duplicate = Send();
+        var replies = await Task.WhenAll(first.SendAsync(duplicate), second.SendAsync(duplicate));
+        Assert.Equal(replies[0].SendChatMessage.Message, replies[1].SendChatMessage.Message);
+        var distinct = await Task.WhenAll(first.SendAsync(Send()), second.SendAsync(Send()));
+        Assert.Equal(new long[] { 2, 3 }, distinct.Select(reply => reply.SendChatMessage.Message.Sequence).Order());
+        var page = (await first.SendAsync(new PackageRequest
+        {
+            GetChatMessages = new GetChatMessagesRequest { ChatId = chatId }
+        })).GetChatMessages;
+        Assert.Equal(new long[] { 1, 2, 3 }, page.Messages.Select(message => message.Sequence));
+    }
+
+    private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)
+    {
+        await session.SendAsync(Login(_user, _loginKey));
+        return (await session.SendAsync(new PackageRequest
+        {
+            GetOrCreateDirectChat = new GetOrCreateDirectChatRequest { PeerUserId = _user.ToString("D") }
+        })).GetOrCreateDirectChat.Chat.ChatId;
+    }
+
+    [Fact]
     public async Task Incorrect_server_pin_is_rejected()
     {
         using var http = CreateClient();

@@ -28,6 +28,12 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("LastActivityAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("LastMessageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("LastMessageSequence")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Type")
                         .HasColumnType("INTEGER");
 
@@ -58,6 +64,44 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("LingCat.Modules.Messaging.Domain.Message", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ChatId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ClientMessageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("SenderId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Sequence")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChatId", "Sequence")
+                        .IsUnique();
+
+                    b.HasIndex("ChatId", "SenderId", "ClientMessageId")
+                        .IsUnique();
+
+                    b.ToTable("Messages", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Messages_Sequence", "\"Sequence\" > 0");
+                        });
+                });
+
             modelBuilder.Entity("LingCat.Modules.Chat.Domain.Entities.DirectChat", b =>
                 {
                     b.HasOne("LingCat.Modules.Chat.Domain.Entities.Chat", "Chat")
@@ -67,6 +111,15 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Chat");
+                });
+
+            modelBuilder.Entity("LingCat.Modules.Messaging.Domain.Message", b =>
+                {
+                    b.HasOne("LingCat.Modules.Chat.Domain.Entities.Chat", null)
+                        .WithMany()
+                        .HasForeignKey("ChatId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

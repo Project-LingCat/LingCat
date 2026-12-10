@@ -1,6 +1,6 @@
 # LingCat v1 通信层方案
 
-当前已实现普通 HTTP/HTTPS 的握手、加密登录、创建或获取私聊和读取私聊。WebSocket、注册和凭证刷新尚未接入。
+当前已实现普通 HTTP/HTTPS 的握手、加密登录、私聊创建与查询，以及发送文本消息和按游标读取。WebSocket、注册和凭证刷新尚未接入。
 
 ## 保护范围
 
@@ -33,6 +33,13 @@ HTTP 与 WebSocket 分别建立独立内层会话，不共享密钥或收发序�
 超时或记录状态不同步时，客户端废弃会话并重新握手，不原样重发旧密文。若业务操作结果未知，只能在新会话中重试天然幂等的操作，或使用服务端持久化的业务幂等键。`request_id` 用于关联请求和响应，本身不保证重试幂等。纯 HTTP 客户端可通过加密 RPC 按游标轮询同步；需要主动推送时使用 WebSocket。
 
 ## 本地联调
+
+### 文本消息
+
+- `SendChatMessageRequest` 包含 `chat_id`、`client_message_id`（非空 UUID）和 `text`（非空白，UTF-8 最多 1536 字节）。发送者从会话身份取得。请求结果未知时用原 `client_message_id` 和相同正文重试；同一会话、同一发送者、同一 ID 搭配不同正文会收到 `Conflict`。
+- `GetChatMessagesRequest` 按会话内序号正序返回 `sequence > after_sequence` 的消息。首拉传 `0`，后续带上处理完的 `next_after_sequence`。`limit` 省略或为 `0` 时读 8 条，也可显式指定 1–8 条；`has_more` 为真时可以继续拉取。重连并登录后使用原游标。空页保留原游标。
+
+### 配置
 
 先在可信环境执行：
 

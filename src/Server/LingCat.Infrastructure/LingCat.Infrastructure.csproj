@@ -4,6 +4,7 @@
     <ProjectReference Include="..\LingCat.Core\LingCat.Core.csproj" />
     <ProjectReference Include="..\LingCat.Contracts\LingCat.Contracts.csproj" />
     <ProjectReference Include="..\Modules\LingCat.Modules.Chat\LingCat.Modules.Chat.csproj" />
+    <ProjectReference Include="..\Modules\LingCat.Modules.Messaging\LingCat.Modules.Messaging.csproj" />
   </ItemGroup>
 
   <ItemGroup>

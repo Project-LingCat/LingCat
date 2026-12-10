@@ -4,6 +4,8 @@ using Google.Protobuf;
 
 using LingCat.Modules.Chat.Application;
 using LingCat.Modules.Chat.Domain.Entities;
+using LingCat.Modules.Messaging.Application;
+using LingCat.Modules.Messaging.Domain;
 using LingCat.Protocol;
 using LingCat.Protocol.V1;
 
@@ -45,7 +47,7 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<IResult> DispatchAsync(HttpContext context, HttpSessions sessions,
-        ConfiguredAccounts accounts, IDirectChatStore chats, TimeProvider clock)
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var timeout = CreateTimeout(context);
@@ -64,7 +66,7 @@ internal static class EncryptedHttpEndpoints
             try
             {
                 var request = HttpNoiseProtocol.Decrypt(session.Transport, record, PackageRequest.Parser);
-                var response = await HandleAsync(request, session, accounts, chats, clock, timeout.Token);
+                var response = await HandleAsync(request, session, accounts, chats, messages, clock, timeout.Token);
                 var reply = HttpNoiseProtocol.Encrypt(session.Transport, response);
                 keep = session.RemainingLoginAttempts > 0;
                 return Results.Bytes(reply, HttpNoiseProtocol.MediaType);
@@ -90,7 +92,8 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<PackageResponse> HandleAsync(PackageRequest request, HttpSessions.Session session,
-        ConfiguredAccounts accounts, IDirectChatStore chats, TimeProvider clock, CancellationToken cancellationToken)
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, TimeProvider clock,
+        CancellationToken cancellationToken)
     {
         var response = new PackageResponse { RequestId = request.RequestId };
         PackageResponse Fail(RpcError error) { response.Error = new ErrorResponse { Code = error }; return response; }
@@ -112,6 +115,34 @@ internal static class EncryptedHttpEndpoints
         }
 
         if (session.UserId is not Guid caller) return Fail(RpcError.Unauthenticated);
+        if (request.SendChatMessage is { } send)
+        {
+            if (!TryId(send.ChatId, out var target) || !TryId(send.ClientMessageId, out var clientId)
+                || !Message.IsValidText(send.Text)) return Fail(RpcError.InvalidRequest);
+
+            var result = await messages.SendAsync(target, caller, clientId, send.Text, cancellationToken);
+            if (result.Status == SendMessageStatus.NotFound) return Fail(RpcError.NotFound);
+            if (result.Status == SendMessageStatus.Conflict) return Fail(RpcError.Conflict);
+            response.SendChatMessage = new SendChatMessageResponse { Message = ToMessageInfo(result.Message!) };
+            return response;
+        }
+
+        if (request.GetChatMessages is { } read)
+        {
+            if (!TryId(read.ChatId, out var target) || read.AfterSequence < 0 || read.Limit > IChatMessageStore.MaxPageSize)
+                return Fail(RpcError.InvalidRequest);
+
+            var limit = read.Limit == 0 ? IChatMessageStore.MaxPageSize : (int)read.Limit;
+            var page = await messages.ReadAsync(target, caller, read.AfterSequence, limit, cancellationToken);
+            if (page is null) return Fail(RpcError.NotFound);
+            response.GetChatMessages = new GetChatMessagesResponse
+            {
+                NextAfterSequence = page.NextAfterSequence, HasMore = page.HasMore
+            };
+            response.GetChatMessages.Messages.AddRange(page.Messages.Select(ToMessageInfo));
+            return response;
+        }
+
         DirectChat? chat;
         if (request.GetOrCreateDirectChat is { } create && TryId(create.PeerUserId, out var peer))
         {
@@ -131,7 +162,9 @@ internal static class EncryptedHttpEndpoints
         var info = new DirectChatInfo
         {
             ChatId = chat.ChatId.ToString("D"), UserAId = chat.UserAId.ToString("D"),
-            UserBId = chat.UserBId.ToString("D"), CreatedAtUnixMs = chat.Chat.CreatedAt.ToUnixTimeMilliseconds()
+            UserBId = chat.UserBId.ToString("D"), CreatedAtUnixMs = chat.Chat.CreatedAt.ToUnixTimeMilliseconds(),
+            LastMessageId = chat.Chat.LastMessageId?.ToString("D") ?? "", LastMessageSequence = chat.Chat.LastMessageSequence,
+            LastActivityAtUnixMs = chat.Chat.LastActivityAt.ToUnixTimeMilliseconds()
         };
         if (request.GetOrCreateDirectChat is not null)
         {
@@ -145,6 +178,13 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static bool TryId(string text, out Guid id) => Guid.TryParseExact(text, "D", out id) && id != Guid.Empty;
+
+    private static ChatMessageInfo ToMessageInfo(Message message) => new()
+    {
+        MessageId = message.Id.ToString("D"), ChatId = message.ChatId.ToString("D"), SenderId = message.SenderId.ToString("D"),
+        ClientMessageId = message.ClientMessageId.ToString("D"), Sequence = message.Sequence, Text = message.Text,
+        CreatedAtUnixMs = message.CreatedAt.ToUnixTimeMilliseconds()
+    };
 
     private static void LogFailure(HttpContext context, Exception exception) => context.RequestServices
         .GetRequiredService<ILoggerFactory>().CreateLogger("LingCat.Server.Transport")

@@ -1,0 +1,20 @@
+using LingCat.Modules.Messaging.Domain;
+
+namespace LingCat.Modules.Messaging.Application;
+
+public enum SendMessageStatus { Success, NotFound, Conflict }
+
+public sealed record SendMessageResult(SendMessageStatus Status, Message? Message = null);
+
+public sealed record ChatMessagePage(IReadOnlyList<Message> Messages, long NextAfterSequence, bool HasMore);
+
+public interface IChatMessageStore
+{
+    const int MaxPageSize = 8;
+
+    Task<SendMessageResult> SendAsync(Guid chatId, Guid senderId, Guid clientMessageId, string text,
+        CancellationToken cancellationToken);
+
+    Task<ChatMessagePage?> ReadAsync(Guid chatId, Guid callerId, long afterSequence, int limit,
+        CancellationToken cancellationToken);
+}

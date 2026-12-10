@@ -1,4 +1,5 @@
 using LingCat.Modules.Chat.Domain.Entities;
+using LingCat.Modules.Messaging.Domain;
 
 using Microsoft.EntityFrameworkCore;
 
@@ -9,6 +10,7 @@ public sealed class LingCatDbContext(DbContextOptions<LingCatDbContext> options)
     public DbSet<Chat> Chats => Set<Chat>();
 
     public DbSet<DirectChat> DirectChats => Set<DirectChat>();
+    public DbSet<Message> Messages => Set<Message>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

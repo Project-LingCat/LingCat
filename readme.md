@@ -7,11 +7,17 @@ A lightweight and user-friendly IM project for everyone. Everything was rewritte
 
 为每个人设计的一个轻量且用户友好的即时通讯项目. 相较上个版本, 本项目全部使用 C# 重写.
 
+Due to lack of energy and time, this project will be developed by AI, but I will also check them as possible as I can, and edit myself when needed.
+
+由于时间和精力不足, 本项目会由 AI 主导开发, 但我会检查这些代码, 并在需要时自我编辑.
+
 This repo contains v1.x source code, and it's still working in progress.
 
 本仓库包含 v1.x 的源代码, 并且仍在开发中.
 
 ### Project Structure 项目框架
+
+通信方案: [HTTP/WS 内层加密与服务端身份验证](docs/transport-design.md)
 
 ```
 LingCat

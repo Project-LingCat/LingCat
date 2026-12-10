@@ -50,7 +50,8 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<IResult> DispatchAsync(HttpContext context, HttpSessions sessions,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media, TimeProvider clock)
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media,
+        RealtimeConnections realtime, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var timeout = CreateTimeout(context);
@@ -69,7 +70,7 @@ internal static class EncryptedHttpEndpoints
             try
             {
                 var request = HttpNoiseProtocol.Decrypt(session.Transport, record, PackageRequest.Parser);
-                var response = await HandleAsync(request, session, accounts, chats, messages, media, clock, timeout.Token);
+                var response = await HandleAsync(request, session, accounts, chats, messages, media, realtime, clock, timeout.Token);
                 var reply = HttpNoiseProtocol.Encrypt(session.Transport, response);
                 keep = session.RemainingLoginAttempts > 0;
                 return Results.Bytes(reply, HttpNoiseProtocol.MediaType);
@@ -95,7 +96,8 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<PackageResponse> HandleAsync(PackageRequest request, HttpSessions.Session session,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media, TimeProvider clock,
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media,
+        RealtimeConnections realtime, TimeProvider clock,
         CancellationToken cancellationToken)
     {
         var response = new PackageResponse { RequestId = request.RequestId };
@@ -129,7 +131,9 @@ internal static class EncryptedHttpEndpoints
             var result = await messages.SendAsync(target, caller, clientId, send.Text, entities, cancellationToken);
             if (result.Status == SendMessageStatus.NotFound) return Fail(RpcError.NotFound);
             if (result.Status == SendMessageStatus.Conflict) return Fail(RpcError.Conflict);
-            response.SendChatMessage = new SendChatMessageResponse { Message = ToMessageInfo(result.Message!) };
+            var messageInfo = ToMessageInfo(result.Message!);
+            response.SendChatMessage = new SendChatMessageResponse { Message = messageInfo };
+            if (result.NewMessageRecipients is { } recipients) realtime.Publish(recipients, messageInfo);
             return response;
         }
 

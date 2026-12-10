@@ -20,14 +20,19 @@ public static class HttpNoiseProtocol
     private static readonly Noise.Protocol Protocol = new(HandshakePattern.NK,
         CipherFunction.ChaChaPoly, HashFunction.Sha256);
 
-    public static HandshakeState Initiate(byte[] pinnedPublicKey)
+    public static HandshakeState Initiate(byte[] pinnedPublicKey) => Initiate(pinnedPublicKey, "LingCat/http-rpc/v1"u8);
+
+    internal static HandshakeState Initiate(byte[] pinnedPublicKey, ReadOnlySpan<byte> prologue)
     {
         ValidatePublicKey(pinnedPublicKey);
-        return Protocol.Create(initiator: true, prologue: "LingCat/http-rpc/v1"u8.ToArray(), rs: pinnedPublicKey);
+        return Protocol.Create(initiator: true, prologue: prologue.ToArray(), rs: pinnedPublicKey);
     }
 
     public static HandshakeState Respond(byte[] privateKey) =>
-        Protocol.Create(initiator: false, prologue: "LingCat/http-rpc/v1"u8.ToArray(), s: privateKey);
+        Respond(privateKey, "LingCat/http-rpc/v1"u8);
+
+    internal static HandshakeState Respond(byte[] privateKey, ReadOnlySpan<byte> prologue) =>
+        Protocol.Create(initiator: false, prologue: prologue.ToArray(), s: privateKey);
 
     public static void ValidatePublicKey(ReadOnlySpan<byte> publicKey)
     {

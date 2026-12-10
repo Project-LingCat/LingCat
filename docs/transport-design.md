@@ -1,6 +1,6 @@
 # LingCat v1 通信层方案
 
-当前已实现普通 HTTP/HTTPS 的握手、加密登录、私聊创建与查询，以及发送文本消息和按游标读取。WebSocket、注册和凭证刷新尚未接入。
+当前已实现 HTTP/HTTPS 的加密登录、私聊与媒体 RPC，以及 WS/WSS 的加密私聊事件推送。注册和凭证刷新尚未接入。
 
 ## 保护范围
 
@@ -14,11 +14,11 @@
 | --- | --- |
 | `POST /api/v1/session` | 完成内层握手，返回握手响应及供后续请求查找会话的不透明句柄。握手阶段不发送业务数据或账号凭证。 |
 | `POST /api/v1/rpc` | 普通 HTTP 或 HTTPS 二进制请求，一次提交一条加密记录并读回一条加密响应。外层不携带业务方法、用户 ID 或账号凭证。 |
-| `/ws/v1` | WS 或 WSS 二进制长连接；在同一连接上先握手，再传输同样的加密业务记录，支持主动推送。 |
+| `/ws/v1` | WS 或 WSS 二进制长连接；在同一连接上握手、登录，然后接收加密事件。 |
 
 HTTP 请求体使用 `application/octet-stream`。外层状态码只反映 HTTP 接入或会话传输层状态；业务结果和错误码放在加密响应体中，客户端只有在验证响应后才认定业务结果有效。会话句柄仅用于路由到内层会话，不能代替认证。会话响应禁止缓存。
 
-内层使用 Protobuf `PackageRequest` / `PackageResponse`，承载 `request_id` 和类型化的请求或响应。消息类型使用 PascalCase，字段使用 snake_case。首批命令为 `UserLoginRequest`、`GetOrCreateDirectChatRequest(peer_user_id)` 和 `QueryChatInfoRequest(chat_id)`。调用者由服务端认证会话决定；自聊时 `peer_user_id` 填自己的 ID。计划由 HTTP 与 WebSocket 共用业务处理器。
+内层使用 Protobuf `PackageRequest` / `PackageResponse`，承载 `request_id` 和类型化的请求或响应；主动推送采用 `PackageEvent`。消息类型使用 PascalCase，字段使用 snake_case。调用者由服务端认证会话决定；自聊时 `peer_user_id` 填自己的 ID。
 
 ## 握手与服务端身份
 
@@ -31,6 +31,13 @@ HTTP 首版使用 Noise.NET 的 `Noise_NK_25519_ChaChaPoly_SHA256`（底层依�
 HTTP 与 WebSocket 分别建立独立内层会话，不共享密钥或收发序号。v1 的 HTTP 会话同时最多一个在途 RPC，由客户端串行发送，服务端保证同一会话的状态不会被并发推进。会话设置过期时间和数量上限，握手与记录均设置大小和超时限制。
 
 超时或记录状态不同步时，客户端废弃会话并重新握手，不原样重发旧密文。若业务操作结果未知，只能在新会话中重试天然幂等的操作，或使用服务端持久化的业务幂等键。`request_id` 用于关联请求和响应，本身不保证重试幂等。纯 HTTP 客户端可通过加密 RPC 按游标轮询同步；需要主动推送时使用 WebSocket。
+
+## WebSocket 推送与补拉
+
+- `/ws/v1` 使用同一可信服务端公钥和独立 Noise 上下文 `LingCat/ws-events/v1`。两条握手消息均不含业务数据；握手后第一条加密记录为 `UserLoginRequest`。登录成功后服务端才发送 `PackageEvent`。每条 WebSocket 二进制消息承载一条 Noise 记录。
+- 私聊消息首次提交 SQLite 后，服务端向双方的在线连接投递 `ChatMessageCreated`；自聊的每条连接只投递一次。幂等重试返回原消息，不再推送。HTTP 继续负责发消息、历史查询和媒体传输。
+- 推送是尽力投递：连接最长 30 分钟，慢连接的发送队列有上限，断线期间不会缓存事件。并发提交的推送可能乱序。重连后按各会话最后已连续处理的 `sequence` 补拉；发现序号缺口也应补拉，合并历史与事件时按 `message_id` 去重。
+- 客户端可用 `EncryptedWebSocketSession.ConnectAsync` 登录并调用 `ReceiveAsync` 接收事件。端到端示例见 [EncryptedHttpTests.cs](../tests/LingCat.IntegrationTests/EncryptedHttpTests.cs)。
 
 ## 本地联调
 

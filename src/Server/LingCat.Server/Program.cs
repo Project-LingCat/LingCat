@@ -4,6 +4,7 @@ using LingCat.Infrastructure.Persistence;
 using LingCat.Modules.Chat.Application;
 using LingCat.Modules.Media.Application;
 using LingCat.Modules.Messaging.Application;
+using LingCat.Protocol;
 using LingCat.Server.Transport;
 
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +32,8 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<HttpSessions>();
 builder.Services.AddHostedService(services => services.GetRequiredService<HttpSessions>());
 builder.Services.AddSingleton<ConfiguredAccounts>();
+builder.Services.AddSingleton<RealtimeConnections>();
+builder.Services.AddSingleton<EncryptedWebSocketEndpoint>();
 builder.Services.AddDbContextFactory<LingCatDbContext>(options => options.UseSqlite(
     builder.Configuration.GetConnectionString("LingCat") ?? "Data Source=lingcat.db;Foreign Keys=True"));
 builder.Services.AddSingleton<IDirectChatStore, SqliteDirectChatStore>();
@@ -46,7 +49,9 @@ await using (var db = await app.Services.GetRequiredService<IDbContextFactory<Li
     await db.Database.MigrateAsync();
 }
 
+app.UseWebSockets();
 app.MapEncryptedHttp();
+app.Map(WebSocketNoiseProtocol.Path, (HttpContext context, EncryptedWebSocketEndpoint endpoint) => endpoint.RunAsync(context));
 await app.RunAsync();
 
 public partial class Program;

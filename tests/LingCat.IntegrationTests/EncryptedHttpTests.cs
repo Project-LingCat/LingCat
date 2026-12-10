@@ -346,6 +346,84 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         return completed.ResourceId;
     }
 
+    [Fact]
+    public async Task WebSocket_pushes_committed_messages_to_devices_and_offline_peer_can_sync_attachment()
+    {
+        using var http = CreateClient();
+        var endpoint = new UriBuilder(http.BaseAddress!) { Scheme = "ws", Path = WebSocketNoiseProtocol.Path }.Uri;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var sender = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey, ct);
+        await sender.SendAsync(Login(_user, _loginKey), ct);
+        var chat = (await sender.SendAsync(new PackageRequest
+        {
+            GetOrCreateDirectChat = new() { PeerUserId = _otherUser.ToString("D") }
+        }, ct)).GetOrCreateDirectChat.Chat;
+
+        var bytes = new byte[] { 2, 7, 42 };
+        var resource = await UploadAsync(sender, bytes);
+        PackageRequest Send() => new()
+        {
+            SendChatMessage = new SendChatMessageRequest
+            {
+                ChatId = chat.ChatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "文件：[附件]",
+                Entities = { new MessageEntity
+                {
+                    Type = MessageEntityType.Attachment, Offset = 3, Length = 4,
+                    Attachment = new InlineAttachment { ResourceId = resource, Name = "file.bin" }
+                } }
+            }
+        };
+
+        using var senderEvents = await EncryptedWebSocketSession.ConnectAsync(endpoint, _serverKey.PublicKey,
+            Login(_user, _loginKey).UserLogin, ct);
+        long cursor;
+        using (var peerEvents = await EncryptedWebSocketSession.ConnectAsync(endpoint, _serverKey.PublicKey,
+                   Login(_otherUser, _otherLoginKey).UserLogin, ct))
+        using (var secondDevice = await EncryptedWebSocketSession.ConnectAsync(endpoint, _serverKey.PublicKey,
+                   Login(_otherUser, _otherLoginKey).UserLogin, ct))
+        {
+            var request = Send();
+            var saved = (await sender.SendAsync(request, ct)).SendChatMessage.Message;
+            Assert.Equal(saved, (await peerEvents.ReceiveAsync(ct))?.ChatMessageCreated.Message);
+            Assert.Equal(saved, (await secondDevice.ReceiveAsync(ct))?.ChatMessageCreated.Message);
+            Assert.Equal(saved, (await senderEvents.ReceiveAsync(ct))?.ChatMessageCreated.Message);
+            Assert.Equal(saved, (await sender.SendAsync(request, ct)).SendChatMessage.Message);
+            var next = (await sender.SendAsync(Send(), ct)).SendChatMessage.Message;
+            Assert.Equal(next, (await peerEvents.ReceiveAsync(ct))?.ChatMessageCreated.Message);
+            Assert.Equal(next, (await secondDevice.ReceiveAsync(ct))?.ChatMessageCreated.Message);
+            cursor = next.Sequence;
+        }
+
+        var missed = (await sender.SendAsync(Send(), ct)).SendChatMessage.Message;
+        using var reconnected = await EncryptedWebSocketSession.ConnectAsync(endpoint, _serverKey.PublicKey,
+            Login(_otherUser, _otherLoginKey).UserLogin, ct);
+        using var peer = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey, ct);
+        await peer.SendAsync(Login(_otherUser, _otherLoginKey), ct);
+        var page = (await peer.SendAsync(new PackageRequest
+        {
+            GetChatMessages = new() { ChatId = chat.ChatId, AfterSequence = cursor }
+        }, ct)).GetChatMessages;
+        Assert.Equal(missed, Assert.Single(page.Messages));
+        var download = (await peer.SendAsync(new PackageRequest
+        {
+            ReadMediaChunk = new() { ResourceId = resource, MessageId = missed.MessageId }
+        }, ct)).Media;
+        Assert.Equal(bytes, download.Data.ToByteArray());
+    }
+
+    [Fact]
+    public async Task WebSocket_rejects_incorrect_pin_and_login_key()
+    {
+        using var http = CreateClient();
+        var endpoint = new UriBuilder(http.BaseAddress!) { Scheme = "ws", Path = WebSocketNoiseProtocol.Path }.Uri;
+        using var wrongKey = Noise.KeyPair.Generate();
+        await Assert.ThrowsAsync<CryptographicException>(() => EncryptedWebSocketSession.ConnectAsync(
+            endpoint, wrongKey.PublicKey, Login(_user, _loginKey).UserLogin));
+        await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() => EncryptedWebSocketSession.ConnectAsync(
+            endpoint, _serverKey.PublicKey, Login(_user, _otherLoginKey).UserLogin));
+    }
+
     private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)
     {
         await session.SendAsync(Login(_user, _loginKey));

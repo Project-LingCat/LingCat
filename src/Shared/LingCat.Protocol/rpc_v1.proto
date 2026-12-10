@@ -58,6 +58,14 @@ message SendChatMessageRequest {
 
 message SendChatMessageResponse { ChatMessageInfo message = 1; }
 
+message PackageEvent {
+  oneof event {
+    ChatMessageCreated chat_message_created = 1;
+  }
+}
+
+message ChatMessageCreated { ChatMessageInfo message = 1; }
+
 message GetChatMessagesRequest {
   string chat_id = 1;
   int64 after_sequence = 2;

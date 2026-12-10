@@ -53,7 +53,7 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
         db.AddRange(resources.Select(resource => new MessageMediaReference(id, resource)));
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new(SendMessageStatus.Success, message);
+        return new(SendMessageStatus.Success, message, new(direct.UserAId, direct.UserBId));
     }
 
     public async Task<ChatMessagePage?> ReadAsync(Guid chatId, Guid callerId, long afterSequence, int limit,

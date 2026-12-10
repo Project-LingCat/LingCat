@@ -25,7 +25,9 @@ This repo contains v1.x source code, and it's still working in progress.
 LingCat
 ├── src
 │   ├── Client
-│   │   └── LingCat.Client.Cli (命令行客户端)
+│   │   ├── LingCat.Client.Cli (命令行客户端)
+│   │   ├── LingCat.AndroidNativeBridge (JNI 桥接)
+│   │   └── Android (Android 原型)
 │   ├── Plugin
 │   │   ├── LingCat.Plugin.Abstractions (服务端插件抽象层)
 │   │   ├── LingCat.Plugin.Host (服务端插件宿主)

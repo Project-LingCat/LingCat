@@ -8,4 +8,7 @@ final class NativeBridge {
     static native int abiVersion();
     static native int probe(byte[] request);
     static native int checkServer(byte[] address, byte[] pinnedPublicKey);
+    static native long openHttpSession(byte[] address, byte[] pinnedPublicKey);
+    static native byte[] sendHttpRequest(long handle, byte[] request);
+    static native void closeHttpSession(long handle);
 }

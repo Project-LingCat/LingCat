@@ -1,13 +1,13 @@
 # Android 协议原型
 
-项目在 `src/Client/Android`。原生 `Activity` 用 Anvil 渲染诊断页；Gradle 从共享的 `rpc_v1.proto` 运行 v0.1 同款 `protoc --java_out=lite`，生成的 Java 文件留在 `build/`。`LingCat.Client.Native` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数，没有 C shim。Java 在后台线程调用探测函数。
+项目在 `src/Client/Android`。原生 `Activity` 用 Anvil 渲染诊断页；Gradle 从共享的 `rpc_v1.proto` 运行 v0.1 同款 `protoc --java_out=lite`，生成的 Java 文件留在 `build/`。`LingCat.AndroidNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数，没有 C shim。Java 在后台线程调用探测函数。
 
 ## 构建和运行
 
 从仓库根目录执行。需要 JDK 17（JDK 21 配合 Gradle 8.4 也已验证）、Gradle 8.4、`protoc`、Android SDK 34、Linux x64 的 Android NDK r26d，以及仓库指定的 .NET SDK。`ANDROID_HOME` 指向本机 Android SDK，`NDK` 指向 r26d 的 `toolchains/llvm/prebuilt/linux-x86_64`。
 
 ```sh
-dotnet publish src/Client/LingCat.Client.Native -c Release -r android-arm64 \
+dotnet publish src/Client/LingCat.AndroidNativeBridge -c Release -r android-arm64 \
   -p:PublishAot=true -p:PublishAotUsingRuntimePack=true \
   -p:CppCompilerAndLinker="$NDK/bin/clang" -p:ObjCopyName="$NDK/bin/llvm-objcopy" \
   -o "$PWD/artifacts/android-arm64"
@@ -23,9 +23,15 @@ adb install -r src/Client/Android/app/build/outputs/apk/debug/app-debug.apk
 
 Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，并放入 Android 版 `libsodium.so` 与匹配的运行时辅助 JAR。C# 的 `JNI_OnLoad` 将 JVM 交给 .NET Android 加密库初始化。NDK r20b 可以链接，但真机加载时缺少 ARM64 原子操作符号，因此使用 r26d。更换 linker 后，先清理对应 RID 的旧产物再发布。
 
-打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 1 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
+打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 2 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
 
-已验证 APK 安装、Anvil 页面、Protobuf Lite 到 C# 的解码，以及普通 HTTP 子路径上的固定公钥 Noise 握手。此原型是诊断页，尚未接入 Android 登录和聊天界面。
+## HTTP 会话接口（JNI ABI 2）
+
+在后台线程调用 `openHttpSession(utf8Address, pinnedPublicKey)`。它执行服务发现并用固定公钥验证 Noise 握手，成功返回正数句柄；`-1` 表示参数无效，`-3` 表示无法建立连接。后续用 `sendHttpRequest(handle, request.toByteArray())` 发送 Protobuf Lite 的 `PackageRequest`，例如先登录再查询会话列表。请求 ID 由协议层生成。
+
+响应通过 `PackageResponse.parseFrom(bytes)` 读取；业务错误仍是 `PackageResponse.error`。返回 `null` 表示无效句柄、请求无效或传输失败。传输失败时桥接层关闭该会话，客户端可用 `closeHttpSession(handle)` 统一清理，再建立新会话；该关闭操作可重复调用。正常结束也应在 `finally` 中关闭句柄。
+
+握手探测还会用新会话发送一条未登录的 `GetMyChatsRequest`，确认能解码加密的 `Unauthenticated` 响应，并检查关闭后的句柄不可再用。此原型是诊断页，尚未接入 Android 登录和聊天界面。
 
 ## Android 版本兼容性
 

@@ -2,7 +2,7 @@
   <Folder Name="/src/" />
   <Folder Name="/src/Client/">
     <Project Path="src/Client/LingCat.Client.Cli/LingCat.Client.Cli.csproj" />
-    <Project Path="src/Client/LingCat.Client.Native/LingCat.Client.Native.csproj" />
+    <Project Path="src/Client/LingCat.AndroidNativeBridge/LingCat.AndroidNativeBridge.csproj" />
   </Folder>
   <Folder Name="/src/Plugin/">
     <Project Path="src/Plugin/LingCat.Plugin.Abstractions/LingCat.Plugin.Abstractions.csproj" />

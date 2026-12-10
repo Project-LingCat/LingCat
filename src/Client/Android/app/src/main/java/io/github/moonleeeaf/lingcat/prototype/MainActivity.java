@@ -46,7 +46,8 @@ public final class MainActivity extends Activity {
                         editText(() -> {
                             size(MATCH, WRAP);
                             hint("Trusted Noise public key (Base64)");
-                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                             init(() -> pinnedKey = (EditText) Anvil.currentView());
                         });
                         button(() -> {
@@ -72,19 +73,36 @@ public final class MainActivity extends Activity {
 
     private static String probeNative() {
         int abi = NativeBridge.abiVersion();
-        if (abi != 1) return abi == -1 ? "NativeAOT library missing or unavailable" : "Unsupported native ABI: " + abi;
+        if (abi != 2) return "Unsupported native ABI: " + abi;
         byte[] request = RpcV1.PackageRequest.newBuilder()
             .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
             .build().toByteArray();
         int code = NativeBridge.probe(request);
-        return code == 0 ? "JNI ABI 1 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
+        return code == 0 ? "JNI ABI 2 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
     }
 
     private static String checkServer(String address, String key) {
         byte[] publicKey = Base64.decode(key, Base64.DEFAULT);
         if (publicKey.length != 32 || address.isEmpty()) return "Enter a server URL and a 32-byte public key";
-        int code = NativeBridge.checkServer(address.getBytes(StandardCharsets.UTF_8), publicKey);
-        return code == 0 ? "Server identity verified by Noise" : "Noise check failed: " + code;
+        long session = NativeBridge.openHttpSession(address.getBytes(StandardCharsets.UTF_8), publicKey);
+        if (session <= 0) return "Noise check failed: " + session;
+        byte[] request = RpcV1.PackageRequest.newBuilder()
+            .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
+            .build().toByteArray();
+        try {
+            byte[] response = NativeBridge.sendHttpRequest(session, request);
+            if (response == null) return "Noise verified, but encrypted RPC failed";
+            var packet = RpcV1.PackageResponse.parseFrom(response);
+            if (!packet.hasError() || packet.getError().getCode() != RpcV1.RpcError.RPC_ERROR_UNAUTHENTICATED)
+                return "Unexpected response to unauthenticated probe";
+        } catch (com.google.protobuf.InvalidProtocolBufferException ex) {
+            return "Invalid Protobuf response";
+        } finally {
+            NativeBridge.closeHttpSession(session);
+        }
+        return NativeBridge.sendHttpRequest(session, request) == null
+            ? "Server identity verified by Noise · encrypted RPC OK"
+            : "Closed session unexpectedly accepted a request";
     }
 
     private void runProbe(Supplier<String> probe) {

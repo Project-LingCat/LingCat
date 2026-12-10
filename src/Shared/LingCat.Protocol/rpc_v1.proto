@@ -16,6 +16,7 @@ message PackageRequest {
     ReadMediaChunkRequest read_media_chunk = 10;
     SetUserAvatarRequest set_user_avatar = 11;
     ReadUserAvatarRequest read_user_avatar = 12;
+    GetMyChatsRequest get_my_chats = 13;
   }
 }
 
@@ -29,6 +30,7 @@ message PackageResponse {
     SendChatMessageResponse send_chat_message = 6;
     GetChatMessagesResponse get_chat_messages = 7;
     MediaOperationResponse media = 8;
+    GetMyChatsResponse get_my_chats = 9;
   }
 }
 
@@ -39,6 +41,30 @@ message QueryChatInfoRequest { string chat_id = 1; }
 message GetOrCreateDirectChatResponse { DirectChatInfo chat = 1; }
 message QueryChatInfoResponse { DirectChatInfo chat = 1; }
 message ErrorResponse { RpcError code = 1; }
+
+message GetMyChatsRequest {
+  uint32 limit = 1;
+  string after_chat_id = 2;
+}
+
+message GetMyChatsResponse {
+  repeated MyChatInfo chats = 1;
+  string next_after_chat_id = 2;
+}
+
+message MyChatInfo {
+  string chat_id = 1;
+  int64 last_activity_at_unix_ms = 2;
+  int64 last_message_sequence = 3;
+  oneof details {
+    MyDirectChatInfo direct = 4;
+    MyGroupChatInfo group = 5;
+  }
+}
+
+message MyDirectChatInfo { string peer_user_id = 1; }
+message MyGroupChatInfo { string group_id = 1; }
+
 message DirectChatInfo {
   string chat_id = 1;
   string user_a_id = 2;

@@ -37,6 +37,7 @@ builder.Services.AddSingleton<EncryptedWebSocketEndpoint>();
 builder.Services.AddDbContextFactory<LingCatDbContext>(options => options.UseSqlite(
     builder.Configuration.GetConnectionString("LingCat") ?? "Data Source=lingcat.db;Foreign Keys=True"));
 builder.Services.AddSingleton<IDirectChatStore, SqliteDirectChatStore>();
+builder.Services.AddSingleton<IMyChatQuery, SqliteMyChatQuery>();
 builder.Services.AddSingleton<IChatMessageStore, SqliteChatMessageStore>();
 builder.Services.AddSingleton<IMediaService>(services => new LocalMediaService(
     services.GetRequiredService<IDbContextFactory<LingCatDbContext>>(), services.GetRequiredService<TimeProvider>(),

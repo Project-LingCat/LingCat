@@ -41,6 +41,14 @@ HTTP 与 WebSocket 分别建立独立内层会话，不共享密钥或收发序�
 
 ## 本地联调
 
+### 会话列表与重连
+
+`GetMyChatsRequest` 列出当前登录用户参与的会话，包含 `chat_id`、最后活动时间、最新消息序号及对应类型的详情。当前返回私聊（含自聊），其中 `direct.peer_user_id` 是对方 ID，自聊时为自己；协议预留了 `group`。
+
+列表按 `chat_id` 分页，`limit` 可指定 1–64，省略或为 0 时使用 64。首次不传 `after_chat_id`，续页传 `next_after_chat_id`，返回空游标时结束。列表需要按活动时间展示时由客户端排序。跨页不是固定快照，扫描期间新建且排在已读游标之前的会话需下次全量扫描才能发现。
+
+重连时先接收实时事件，再从头扫描会话列表。将每个会话的 `last_message_sequence` 与本地最后连续处理的序号比较；新发现的会话从 0 补拉。实时事件和历史按 `message_id` 合并去重。
+
 ### 文本消息
 
 - `SendChatMessageRequest` 包含 `chat_id`、`client_message_id`（非空 UUID）和 `text`（非空白，UTF-8 最多 1536 字节）。发送者从会话身份取得。请求结果未知时用原 `client_message_id` 和相同正文重试；同一会话、同一发送者、同一 ID 搭配不同正文会收到 `Conflict`。

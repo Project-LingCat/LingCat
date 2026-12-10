@@ -424,6 +424,68 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
             endpoint, _serverKey.PublicKey, Login(_user, _otherLoginKey).UserLogin));
     }
 
+    [Fact]
+    public async Task My_chats_discovers_an_offline_conversation_and_pages_only_the_callers_chats()
+    {
+        using var http = CreateClient();
+        using var sender = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var privateChat = await OpenSelfChatAsync(sender);
+        var chat = (await sender.SendAsync(new PackageRequest
+        {
+            GetOrCreateDirectChat = new() { PeerUserId = _otherUser.ToString("D") }
+        })).GetOrCreateDirectChat.Chat;
+        var bytes = new byte[] { 10, 20, 30 };
+        var resource = await UploadAsync(sender, bytes);
+        var sent = (await sender.SendAsync(new PackageRequest
+        {
+            SendChatMessage = new()
+            {
+                ChatId = chat.ChatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "[附件]",
+                Entities = { new MessageEntity
+                {
+                    Type = MessageEntityType.Attachment, Length = 4,
+                    Attachment = new() { ResourceId = resource, Name = "sample.bin" }
+                } }
+            }
+        })).SendChatMessage.Message;
+
+        using var peer = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var list = new PackageRequest { GetMyChats = new() { Limit = 1 } };
+        Assert.Equal(RpcError.Unauthenticated, (await peer.SendAsync(list)).Error.Code);
+        await peer.SendAsync(Login(_otherUser, _otherLoginKey));
+        var discovered = (await peer.SendAsync(list)).GetMyChats;
+        var summary = Assert.Single(discovered.Chats);
+        Assert.Equal(chat.ChatId, summary.ChatId);
+        Assert.Equal(_user.ToString("D"), summary.Direct.PeerUserId);
+        Assert.Equal(sent.Sequence, summary.LastMessageSequence);
+        Assert.Equal(sent.CreatedAtUnixMs, summary.LastActivityAtUnixMs);
+        Assert.Empty(discovered.NextAfterChatId);
+
+        var history = (await peer.SendAsync(new PackageRequest
+        {
+            GetChatMessages = new() { ChatId = summary.ChatId }
+        })).GetChatMessages;
+        var message = Assert.Single(history.Messages);
+        Assert.Equal(sent, message);
+        Assert.Equal(bytes, (await peer.SendAsync(new PackageRequest
+        {
+            ReadMediaChunk = new() { ResourceId = message.Entities[0].Attachment.ResourceId, MessageId = message.MessageId }
+        })).Media.Data.ToByteArray());
+
+        var first = (await sender.SendAsync(list)).GetMyChats;
+        Assert.Equal(Assert.Single(first.Chats).ChatId, first.NextAfterChatId);
+        list.GetMyChats.AfterChatId = first.NextAfterChatId;
+        var second = (await sender.SendAsync(list)).GetMyChats;
+        Assert.Empty(second.NextAfterChatId);
+        var ownChats = first.Chats.Concat(second.Chats).ToDictionary(item => item.ChatId);
+        Assert.Equal(_user.ToString("D"), ownChats[privateChat].Direct.PeerUserId);
+        Assert.Equal(0, ownChats[privateChat].LastMessageSequence);
+        Assert.Equal(_otherUser.ToString("D"), ownChats[chat.ChatId].Direct.PeerUserId);
+
+        list.GetMyChats.AfterChatId = "invalid";
+        Assert.Equal(RpcError.InvalidRequest, (await sender.SendAsync(list)).Error.Code);
+    }
+
     private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)
     {
         await session.SendAsync(Login(_user, _loginKey));

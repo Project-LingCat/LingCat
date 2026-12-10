@@ -50,7 +50,7 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<IResult> DispatchAsync(HttpContext context, HttpSessions sessions,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media,
+        ConfiguredAccounts accounts, IDirectChatStore chats, IMyChatQuery myChats, IChatMessageStore messages, IMediaService media,
         RealtimeConnections realtime, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
@@ -70,7 +70,7 @@ internal static class EncryptedHttpEndpoints
             try
             {
                 var request = HttpNoiseProtocol.Decrypt(session.Transport, record, PackageRequest.Parser);
-                var response = await HandleAsync(request, session, accounts, chats, messages, media, realtime, clock, timeout.Token);
+                var response = await HandleAsync(request, session, accounts, chats, myChats, messages, media, realtime, clock, timeout.Token);
                 var reply = HttpNoiseProtocol.Encrypt(session.Transport, response);
                 keep = session.RemainingLoginAttempts > 0;
                 return Results.Bytes(reply, HttpNoiseProtocol.MediaType);
@@ -96,7 +96,7 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<PackageResponse> HandleAsync(PackageRequest request, HttpSessions.Session session,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media,
+        ConfiguredAccounts accounts, IDirectChatStore chats, IMyChatQuery myChats, IChatMessageStore messages, IMediaService media,
         RealtimeConnections realtime, TimeProvider clock,
         CancellationToken cancellationToken)
     {
@@ -120,6 +120,21 @@ internal static class EncryptedHttpEndpoints
         }
 
         if (session.UserId is not Guid caller) return Fail(RpcError.Unauthenticated);
+        if (request.GetMyChats is { } list)
+        {
+            Guid cursor = default;
+            if (list.Limit > IMyChatQuery.MaxPageSize || (list.AfterChatId.Length != 0 && !TryId(list.AfterChatId, out cursor)))
+                return Fail(RpcError.InvalidRequest);
+
+            var limit = list.Limit == 0 ? IMyChatQuery.MaxPageSize : (int)list.Limit;
+            var rows = await myChats.ListAsync(caller, cursor == Guid.Empty ? null : cursor, limit + 1, cancellationToken);
+            var page = new GetMyChatsResponse();
+            page.Chats.AddRange(rows.Take(limit).Select(ToMyChatInfo));
+            if (rows.Count > limit) page.NextAfterChatId = page.Chats[^1].ChatId;
+            response.GetMyChats = page;
+            return response;
+        }
+
         if (await MediaRpc.HandleAsync(request, response, caller, accounts, media, cancellationToken)) return response;
         if (request.SendChatMessage is { } send)
         {
@@ -196,6 +211,21 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static bool TryId(string text, out Guid id) => Guid.TryParseExact(text, "D", out id) && id != Guid.Empty;
+
+    private static MyChatInfo ToMyChatInfo(MyChatSummary summary)
+    {
+        var info = new MyChatInfo
+        {
+            ChatId = summary.ChatId.ToString("D"),
+            LastActivityAtUnixMs = summary.LastActivityAt.ToUnixTimeMilliseconds(),
+            LastMessageSequence = summary.LastMessageSequence
+        };
+        if (summary.Details is MyDirectChatDetails direct)
+            info.Direct = new MyDirectChatInfo { PeerUserId = direct.PeerUserId.ToString("D") };
+        else
+            throw new InvalidOperationException("Unsupported conversation type.");
+        return info;
+    }
 
     private static DomainEntity ToDomainEntity(Protocol.V1.MessageEntity entity)
     {

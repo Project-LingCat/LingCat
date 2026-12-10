@@ -14,6 +14,7 @@ public static class NativeExports
 {
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly ConcurrentDictionary<long, EncryptedHttpSession> Sessions = new();
+    private static readonly ConcurrentDictionary<long, EncryptedWebSocketSession> EventSessions = new();
     private static long _nextHandle;
 
 #if LINGCAT_ANDROID
@@ -25,7 +26,7 @@ public static class NativeExports
 #endif
 
     [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_abiVersion")]
-    public static int AbiVersion(nint env, nint type) => 2;
+    public static int AbiVersion(nint env, nint type) => 3;
 
     [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_probe")]
     public static int Probe(nint env, nint type, nint input)
@@ -103,15 +104,81 @@ public static class NativeExports
         if (Sessions.TryRemove(handle, out var session)) session.Dispose();
     }
 
+    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_openWebSocketSession")]
+    public static long OpenWebSocketSession(nint env, nint type, nint address, nint key, nint credentials)
+    {
+        EncryptedWebSocketSession? session = null;
+        try
+        {
+            if (!ReadServer(env, address, key, out var uri, out var pin)) return -1;
+            var data = JniByteArray.Read(env, credentials, 256);
+            if (data is null) return -1;
+            UserLoginRequest login;
+            try { login = UserLoginRequest.Parser.ParseFrom(data); }
+            catch (InvalidProtocolBufferException) { return -1; }
+            finally { CryptographicOperations.ZeroMemory(data); }
+            if (!Guid.TryParseExact(login.UserId, "D", out var id) || id == Guid.Empty || login.LoginKey.Length != 32)
+                return -1;
+
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var identity = ServerDiscovery.DiscoverAsync(Http, uri!, timeout.Token).GetAwaiter().GetResult();
+                if (!CryptographicOperations.FixedTimeEquals(identity.GetPublicKey(), pin!)) return -2;
+                session = EncryptedWebSocketSession.ConnectAsync(identity.WebSocketAddress, pin!, login, timeout.Token)
+                    .GetAwaiter().GetResult();
+            }
+            finally { login.LoginKey = ByteString.Empty; }
+
+            var handle = Interlocked.Increment(ref _nextHandle);
+            if (handle <= 0 || !EventSessions.TryAdd(handle, session)) return -3;
+            session = null;
+            return handle;
+        }
+        catch (ArgumentException) { return -1; }
+        catch (OperationCanceledException) { return -4; }
+        catch (Exception) { return -3; }
+        finally { session?.Dispose(); }
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_receiveEvent")]
+    public static nint ReceiveEvent(nint env, nint type, long handle)
+    {
+        try
+        {
+            if (!EventSessions.TryGetValue(handle, out var session)) return 0;
+            var packet = session.ReceiveAsync().GetAwaiter().GetResult();
+            if (packet is not null) return JniByteArray.Write(env, packet.ToByteArray());
+        }
+        catch (Exception) { }
+        CloseEvents(handle);
+        return 0;
+    }
+
+    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_closeWebSocketSession")]
+    public static void CloseWebSocketSession(nint env, nint type, long handle) => CloseEvents(handle);
+
+    private static void CloseEvents(long handle)
+    {
+        if (EventSessions.TryRemove(handle, out var session)) session.Dispose();
+    }
+
     private static EncryptedHttpSession Connect(nint env, nint address, nint key)
     {
-        var addressBytes = JniByteArray.Read(env, address, 2048);
-        var keyBytes = JniByteArray.Read(env, key, 32);
-        if (addressBytes is null || keyBytes?.Length != 32
-            || !Uri.TryCreate(Encoding.UTF8.GetString(addressBytes), UriKind.Absolute, out var uri))
+        if (!ReadServer(env, address, key, out var uri, out var keyBytes))
             throw new ArgumentException("Expected a server URL and a 32-byte Noise public key.");
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        return ServerDiscovery.ConnectAsync(Http, uri, keyBytes, ct: timeout.Token).GetAwaiter().GetResult().Session;
+        return ServerDiscovery.ConnectAsync(Http, uri!, keyBytes!, ct: timeout.Token).GetAwaiter().GetResult().Session;
+    }
+
+    private static bool ReadServer(nint env, nint address, nint key, out Uri? uri, out byte[]? pin)
+    {
+        var bytes = JniByteArray.Read(env, address, 2048);
+        pin = JniByteArray.Read(env, key, 32);
+        uri = null;
+        return bytes is not null && pin?.Length == 32
+            && Uri.TryCreate(Encoding.UTF8.GetString(bytes), UriKind.Absolute, out uri)
+            && uri.Scheme is "http" or "https";
     }
 }

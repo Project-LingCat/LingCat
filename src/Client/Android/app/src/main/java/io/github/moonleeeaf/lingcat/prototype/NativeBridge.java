@@ -11,4 +11,7 @@ final class NativeBridge {
     static native long openHttpSession(byte[] address, byte[] pinnedPublicKey);
     static native byte[] sendHttpRequest(long handle, byte[] request);
     static native void closeHttpSession(long handle);
+    static native long openWebSocketSession(byte[] address, byte[] pinnedPublicKey, byte[] login);
+    static native byte[] receiveEvent(long handle);
+    static native void closeWebSocketSession(long handle);
 }

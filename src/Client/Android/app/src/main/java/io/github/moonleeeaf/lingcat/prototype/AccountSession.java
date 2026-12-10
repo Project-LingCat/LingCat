@@ -12,6 +12,7 @@ import lingcat.v1.RpcV1;
 // Called only on the app's serial account worker.
 final class AccountSession implements AutoCloseable {
     private long handle;
+    private long events;
 
     void connect(AccountStore.Account account, byte[] loginKey) throws Exception {
         close();
@@ -46,6 +47,16 @@ final class AccountSession implements AutoCloseable {
         return chats;
     }
 
+    long openEvents(AccountStore.Account account, byte[] loginKey) {
+        byte[] login = RpcV1.UserLoginRequest.newBuilder().setUserId(account.userId())
+            .setLoginKey(ByteString.copyFrom(loginKey)).build().toByteArray();
+        try {
+            events = NativeBridge.openWebSocketSession(account.address().getBytes(StandardCharsets.UTF_8),
+                AccountStore.decodeKey(account.publicKey()), login);
+            return events;
+        } finally { java.util.Arrays.fill(login, (byte) 0); }
+    }
+
     private RpcV1.PackageResponse send(RpcV1.PackageRequest request) throws Exception {
         byte[] bytes = request.toByteArray();
         byte[] reply;
@@ -61,6 +72,9 @@ final class AccountSession implements AutoCloseable {
     }
 
     @Override public void close() {
+        long eventHandle = events;
+        events = 0;
+        if (eventHandle > 0) NativeBridge.closeWebSocketSession(eventHandle);
         long current = handle;
         handle = 0;
         if (current > 0) NativeBridge.closeHttpSession(current);

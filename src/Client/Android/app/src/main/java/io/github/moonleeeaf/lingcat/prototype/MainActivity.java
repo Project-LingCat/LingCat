@@ -11,6 +11,7 @@ import android.widget.EditText;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -27,6 +28,8 @@ public final class MainActivity extends Activity {
     // Serializes teardown and connection attempts even across Activity recreation.
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final AccountSession session = new AccountSession();
+    private final ExecutorService eventReader = Executors.newSingleThreadExecutor();
+    private long eventGeneration;
     private AccountStore store;
     private EditText address;
     private EditText pinnedKey;
@@ -130,7 +133,7 @@ public final class MainActivity extends Activity {
                 });
             }
         });
-        runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account."));
+        runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account.", 0));
     }
 
     private void addAccount() {
@@ -162,11 +165,13 @@ public final class MainActivity extends Activity {
                 if (newKey != null) store.save(account, secret);
                 var saved = store.list();
                 try {
+                    long events = session.openEvents(account, secret);
                     var rows = session.chats();
-                    return new Screen(saved, account, rows, "Chats: " + rows.size());
+                    return new Screen(saved, account, rows, "Chats: " + rows.size() + (events > 0
+                        ? " · Live" : " · Live unavailable (" + events + ")"), events);
                 } catch (Exception ex) {
                     session.close();
-                    return new Screen(saved, null, Collections.emptyList(), "Could not load chats. Select the account to retry.");
+                    return new Screen(saved, null, Collections.emptyList(), "Could not load chats. Select the account to retry.", 0);
                 }
             } finally {
                 if (secret != null) Arrays.fill(secret, (byte) 0);
@@ -182,7 +187,7 @@ public final class MainActivity extends Activity {
             runAccountWork(() -> {
                 session.close();
                 store.remove(choices.get(index));
-                return new Screen(store.list(), null, Collections.emptyList(), "Account removed from this device.");
+                return new Screen(store.list(), null, Collections.emptyList(), "Account removed from this device.", 0);
             });
             Anvil.render();
         }).show();
@@ -190,6 +195,7 @@ public final class MainActivity extends Activity {
 
     private void runAccountWork(java.util.concurrent.Callable<Screen> work) {
         busy = true;
+        long generation = ++eventGeneration;
         active = null;
         chats = Collections.emptyList();
         status = "Connecting…";
@@ -201,32 +207,74 @@ public final class MainActivity extends Activity {
                 session.close();
                 String reason = ex instanceof java.io.IOException || ex instanceof IllegalArgumentException
                     ? ex.getMessage() : "Could not access the account or native library.";
-                result = new Screen(previous, null, Collections.emptyList(), reason);
+                result = new Screen(previous, null, Collections.emptyList(), reason, 0);
             }
             Screen ready = result;
             runOnUiThread(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed() || generation != eventGeneration) return;
                 accounts = ready.accounts();
                 active = ready.active();
                 chats = ready.chats();
                 status = ready.status();
                 busy = false;
                 Anvil.render();
+                if (ready.events() > 0) readEvents(ready.events(), generation);
             });
         });
     }
 
     private record Screen(List<AccountStore.Account> accounts, AccountStore.Account active,
-        List<RpcV1.MyChatInfo> chats, String status) { }
+        List<RpcV1.MyChatInfo> chats, String status, long events) { }
+
+    private void readEvents(long handle, long generation) {
+        eventReader.execute(() -> {
+            try {
+                byte[] data;
+                while ((data = NativeBridge.receiveEvent(handle)) != null) {
+                    var packet = RpcV1.PackageEvent.parseFrom(data);
+                    if (!packet.hasChatMessageCreated() || !packet.getChatMessageCreated().hasMessage()) continue;
+                    var message = packet.getChatMessageCreated().getMessage();
+                    runOnUiThread(() -> applyEvent(generation, message));
+                }
+            } catch (com.google.protobuf.InvalidProtocolBufferException | LinkageError ex) {
+                Log.w("LingCatPrototype", "Realtime event reader stopped", ex);
+            } finally {
+                NativeBridge.closeWebSocketSession(handle);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != eventGeneration) return;
+                    status = "Live connection closed. Refresh chats to reconnect.";
+                    Anvil.render();
+                });
+            }
+        });
+    }
+
+    private void applyEvent(long generation, RpcV1.ChatMessageInfo message) {
+        if (isDestroyed() || generation != eventGeneration || active == null) return;
+        var updated = new ArrayList<>(chats);
+        for (int i = 0; i < updated.size(); i++) {
+            var chat = updated.get(i);
+            if (!chat.getChatId().equals(message.getChatId())) continue;
+            if (message.getSequence() <= chat.getLastMessageSequence()) return;
+            updated.set(i, chat.toBuilder().setLastMessageSequence(message.getSequence())
+                .setLastActivityAtUnixMs(Math.max(chat.getLastActivityAtUnixMs(), message.getCreatedAtUnixMs())).build());
+            updated.sort((a, b) -> Long.compare(b.getLastActivityAtUnixMs(), a.getLastActivityAtUnixMs()));
+            chats = updated;
+            Anvil.render();
+            return;
+        }
+        status = "New conversation. Refresh chats to discover it.";
+        Anvil.render();
+    }
 
     private static String probeNative() {
         int abi = NativeBridge.abiVersion();
-        if (abi != 2) return "Unsupported native ABI: " + abi;
+        if (abi != 3) return "Unsupported native ABI: " + abi;
         byte[] request = RpcV1.PackageRequest.newBuilder()
             .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
             .build().toByteArray();
         int code = NativeBridge.probe(request);
-        return code == 0 ? "JNI ABI 2 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
+        return code == 0 ? "JNI ABI 3 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
     }
 
     private static String checkServer(String address, String key) {
@@ -275,7 +323,9 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        ++eventGeneration;
         worker.execute(session::close);
+        eventReader.shutdownNow();
         super.onDestroy();
     }
 }

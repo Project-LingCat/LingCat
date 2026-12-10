@@ -23,7 +23,7 @@ adb install -r src/Client/Android/app/build/outputs/apk/debug/app-debug.apk
 
 Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，并放入 Android 版 `libsodium.so` 与匹配的运行时辅助 JAR。C# 的 `JNI_OnLoad` 将 JVM 交给 .NET Android 加密库初始化。NDK r20b 可以链接，但真机加载时缺少 ARM64 原子操作符号，因此使用 r26d。更换 linker 后，先清理对应 RID 的旧产物再发布。
 
-打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 2 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
+打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 3 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
 
 ## HTTP 会话接口（JNI ABI 2）
 
@@ -37,7 +37,13 @@ Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，
 
 填入服务器 URL、可信 Noise 公钥、用户 UUID 和登录 Key，点击 **Add and sign in**。登录成功后保存账号，并分页加载私聊、自聊和群聊。已保存的账号通过 **Switch** 切换；关闭旧会话并清空旧列表后才登录新账号。**Refresh chats** 会重新握手并读取列表，**Forget saved account** 删除本机保存的账号。登录 Key 使用 Android Keystore 的 AES-GCM 密钥加密，公钥固定校验仍在握手时执行。重开应用可以选回已保存的账号。
 
-下一批 JNI 接口建议优先支持独立的 WebSocket 会话（打开、可取消地等待事件、关闭），以及可区分公钥变化、超时和断线的错误结果。服务器发现和指纹展示可随后导出给 Android 的首次连接界面。业务 RPC 继续复用 `sendHttpRequest`，账号存储和切换留在 Java 层。
+## WebSocket 会话接口（JNI ABI 3）
+
+- `openWebSocketSession(address, pinnedPublicKey, login)` 接受 UTF-8 服务端地址、32 字节可信公钥和序列化后的 `UserLoginRequest`。成功返回正数句柄，`-1` 表示参数无效，`-2` 表示发现的公钥与固定公钥不同，`-3` 表示握手或登录失败，`-4` 表示超时。
+- `receiveEvent(handle)` 在独立后台线程等待下一条 `PackageEvent`，连接结束或读取失败时返回 `null`。每个句柄只允许一个读取者。
+- `closeWebSocketSession(handle)` 可从另一个线程调用，结束阻塞的读取，可重复关闭。
+
+账号登录后先订阅，再读取会话列表；实时事件更新已知会话的最新序号和排序。遇到新会话或断线可手动刷新。切换账号会关闭旧 HTTP 和 WebSocket 句柄，并丢弃已排队的旧界面更新。
 
 ## Android 版本兼容性
 

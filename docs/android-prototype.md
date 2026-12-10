@@ -1,0 +1,32 @@
+# Android 协议原型
+
+项目在 `src/Client/Android`。原生 `Activity` 用 Anvil 渲染诊断页；Gradle 从共享的 `rpc_v1.proto` 运行 v0.1 同款 `protoc --java_out=lite`，生成的 Java 文件留在 `build/`。`LingCat.Client.Native` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数，没有 C shim。Java 在后台线程调用探测函数。
+
+## 构建和运行
+
+从仓库根目录执行。需要 JDK 17（JDK 21 配合 Gradle 8.4 也已验证）、Gradle 8.4、`protoc`、Android SDK 34、Linux x64 的 Android NDK r26d，以及仓库指定的 .NET SDK。`ANDROID_HOME` 指向本机 Android SDK，`NDK` 指向 r26d 的 `toolchains/llvm/prebuilt/linux-x86_64`。
+
+```sh
+dotnet publish src/Client/LingCat.Client.Native -c Release -r android-arm64 \
+  -p:PublishAot=true -p:PublishAotUsingRuntimePack=true \
+  -p:CppCompilerAndLinker="$NDK/bin/clang" -p:ObjCopyName="$NDK/bin/llvm-objcopy" \
+  -o "$PWD/artifacts/android-arm64"
+
+NUGET_PACKAGES="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+RUNTIME="$NUGET_PACKAGES/microsoft.netcore.app.runtime.nativeaot.android-arm64/10.0.15/runtimes/android-arm64/native"
+gradle -p src/Client/Android :app:assembleDebug \
+  -PlingcatNativeDir="$PWD/artifacts/android-arm64" \
+  -PlingcatAndroidSodium="$NUGET_PACKAGES/libsodium/1.0.22/runtimes/android-arm64/native/libsodium.so" \
+  -PlingcatAndroidCryptoJar="$RUNTIME/libSystem.Security.Cryptography.Native.Android.jar"
+adb install -r src/Client/Android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，并放入 Android 版 `libsodium.so` 与匹配的运行时辅助 JAR。C# 的 `JNI_OnLoad` 将 JVM 交给 .NET Android 加密库初始化。NDK r20b 可以链接，但真机加载时缺少 ARM64 原子操作符号，因此使用 r26d。更换 linker 后，先清理对应 RID 的旧产物再发布。
+
+打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 1 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
+
+已验证 APK 安装、Anvil 页面、Protobuf Lite 到 C# 的解码，以及普通 HTTP 子路径上的固定公钥 Noise 握手。此原型是诊断页，尚未接入 Android 登录和聊天界面。
+
+## Android 版本兼容性
+
+r26d 是构建工具版本，不等于最低 Android 版本。原型的 `minSdk` 为 24（Android 7.0），且只打包 `arm64-v8a`；本次两份 `.so` 的 ELF Android 标记均为 API 21。标记不是运行兼容性的证明：目前只在 Android 14 的 ARM64 设备上验证，发布前应测试最低目标版本，并验证 16 KB 页设备上的 APK 安装和原生库加载。

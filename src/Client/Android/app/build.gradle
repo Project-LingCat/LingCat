@@ -1,0 +1,72 @@
+plugins {
+    id 'com.android.application' version '8.3.2'
+}
+
+android {
+    namespace 'io.github.moonleeeaf.lingcat.prototype'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'io.github.moonleeeaf.lingcat.prototype'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0-prototype'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.java.srcDir layout.buildDirectory.dir('generated/protoLite/java')
+}
+
+def protoDir = rootProject.file('../../Shared/LingCat.Protocol')
+def protoFile = new File(protoDir, 'rpc_v1.proto')
+def protoExe = providers.gradleProperty('lingcatProtoc').orElse('protoc')
+def protoOutput = layout.buildDirectory.dir('generated/protoLite/java')
+def nativePublishDir = providers.gradleProperty('lingcatNativeDir')
+
+if (nativePublishDir.isPresent()) {
+    def nativeDir = rootProject.file(nativePublishDir.get())
+    def sodium = providers.gradleProperty('lingcatAndroidSodium').orNull
+    if (sodium == null) throw new GradleException('Specify -PlingcatAndroidSodium with the Android arm64 libsodium.so')
+    def sodiumFile = rootProject.file(sodium)
+    def cryptoJar = providers.gradleProperty('lingcatAndroidCryptoJar').orNull
+    if (cryptoJar == null || !rootProject.file(cryptoJar).isFile())
+        throw new GradleException('Specify -PlingcatAndroidCryptoJar with the matching NativeAOT runtime pack JAR')
+    dependencies.add('implementation', files(rootProject.file(cryptoJar)))
+    def jniOutput = layout.buildDirectory.dir('generated/lingcatJni')
+    def prepareNative = tasks.register('prepareLingCatNative', Sync) {
+        from(nativeDir) {
+            include 'lingcat_native.so'
+            rename('^lingcat_native\\.so$', 'liblingcat_native.so')
+        }
+        from(sodiumFile) { rename { 'libsodium.so' } }
+        into jniOutput.map { it.dir('arm64-v8a') }
+        doFirst {
+            if (!new File(nativeDir, 'lingcat_native.so').isFile() || !sodiumFile.isFile())
+                throw new GradleException('Missing NativeAOT output or Android libsodium')
+        }
+    }
+    android.sourceSets.main.jniLibs.srcDir(jniOutput)
+    tasks.named('preBuild').configure { dependsOn prepareNative }
+}
+
+def generateProtoLite = tasks.register('generateProtoLite', Exec) {
+    inputs.file(protoFile)
+    inputs.property('protoc', protoExe)
+    outputs.dir(protoOutput)
+    doFirst {
+        def output = protoOutput.get().asFile
+        project.delete(output)
+        output.mkdirs()
+        commandLine protoExe.get(), "-I=${protoDir}", "--java_out=lite:${output}", protoFile
+    }
+}
+tasks.named('preBuild').configure { dependsOn generateProtoLite }
+
+dependencies {
+    implementation 'co.trikita:anvil-sdk15:0.5.0'
+    implementation 'com.google.protobuf:protobuf-javalite:4.37.0'
+}

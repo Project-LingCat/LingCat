@@ -19,10 +19,13 @@ This repo contains v1.x source code, and it's still working in progress.
 
 通信方案: [HTTP/WS 内层加密与服务端身份验证](docs/transport-design.md)
 
+客户端联调：[命令行客户端与 Android JNI 接入建议](docs/client-cli.md)
+
 ```
 LingCat
 ├── src
-│   ├── Client (WIP)
+│   ├── Client
+│   │   └── LingCat.Client.Cli (命令行客户端)
 │   ├── Plugin
 │   │   ├── LingCat.Plugin.Abstractions (服务端插件抽象层)
 │   │   ├── LingCat.Plugin.Host (服务端插件宿主)

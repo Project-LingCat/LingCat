@@ -38,8 +38,8 @@ public static class ServerDiscovery
             throw new InvalidDataException("Expected a LingCat discovery document at the requested address.");
 
         await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-        var document = JsonSerializer.Deserialize<ServerDiscoveryDocument>(
-            await HttpNoiseProtocol.ReadBoundedAsync(stream, 4096, timeout.Token));
+        var document = JsonSerializer.Deserialize(
+            await HttpNoiseProtocol.ReadBoundedAsync(stream, 4096, timeout.Token), DiscoveryJsonContext.Default.ServerDiscoveryDocument);
         if (document is not { Version: 1, PublicKey: not null, BasePath: not null })
             throw new InvalidDataException("Unsupported LingCat discovery document.");
 
@@ -87,3 +87,6 @@ public static class ServerDiscovery
         return new UriBuilder(address) { Path = ValidateBasePath(address.AbsolutePath) }.Uri;
     }
 }
+
+[JsonSerializable(typeof(ServerDiscoveryDocument))]
+internal sealed partial class DiscoveryJsonContext : JsonSerializerContext;

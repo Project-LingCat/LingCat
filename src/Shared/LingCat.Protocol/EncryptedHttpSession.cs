@@ -10,25 +10,33 @@ namespace LingCat.Protocol;
 public sealed class EncryptedHttpSession : IDisposable
 {
     private readonly HttpClient _http;
+    private readonly Uri _baseAddress;
     private readonly string _sessionId;
     private readonly Transport _transport;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _closed;
 
-    private EncryptedHttpSession(HttpClient http, string sessionId, Transport transport)
+    private EncryptedHttpSession(HttpClient http, Uri baseAddress, string sessionId, Transport transport)
     {
         _http = http;
+        _baseAddress = baseAddress;
         _sessionId = sessionId;
         _transport = transport;
     }
 
-    public static async Task<EncryptedHttpSession> ConnectAsync(HttpClient http, byte[] pinnedPublicKey,
+    public static Task<EncryptedHttpSession> ConnectAsync(HttpClient http, byte[] pinnedPublicKey,
+        CancellationToken cancellationToken = default) => ConnectAsync(http,
+            http.BaseAddress ?? throw new ArgumentException("A base address is required.", nameof(http)),
+            pinnedPublicKey, cancellationToken);
+
+    public static async Task<EncryptedHttpSession> ConnectAsync(HttpClient http, Uri baseAddress, byte[] pinnedPublicKey,
         CancellationToken cancellationToken = default)
     {
+        baseAddress = ServerDiscovery.NormalizeAddress(baseAddress);
         using var handshake = HttpNoiseProtocol.Initiate(pinnedPublicKey);
         var initial = new byte[HttpNoiseProtocol.InitialSize];
         handshake.WriteMessage([], initial);
-        var response = await PostAsync(http, "api/v1/session", initial, HttpNoiseProtocol.HandshakeResponseSize,
+        var response = await PostAsync(http, new Uri(baseAddress, "api/v1/session"), initial, HttpNoiseProtocol.HandshakeResponseSize,
             null, cancellationToken);
         if (response.Length != HttpNoiseProtocol.HandshakeResponseSize)
         {
@@ -44,7 +52,7 @@ public sealed class EncryptedHttpSession : IDisposable
             throw new CryptographicException("Incomplete Noise handshake.");
         }
 
-        return new EncryptedHttpSession(http, Convert.ToHexString(sessionId), transport);
+        return new EncryptedHttpSession(http, baseAddress, Convert.ToHexString(sessionId), transport);
     }
 
     public async Task<PackageResponse> SendAsync(PackageRequest request, CancellationToken cancellationToken = default)
@@ -56,7 +64,7 @@ public sealed class EncryptedHttpSession : IDisposable
             var envelope = request.Clone();
             envelope.RequestId = Guid.NewGuid().ToString("N");
             var record = HttpNoiseProtocol.Encrypt(_transport, envelope);
-            var reply = await PostAsync(_http, "api/v1/rpc", record, HttpNoiseProtocol.MaxRecordSize,
+            var reply = await PostAsync(_http, new Uri(_baseAddress, "api/v1/rpc"), record, HttpNoiseProtocol.MaxRecordSize,
                 _sessionId, cancellationToken);
             var response = HttpNoiseProtocol.Decrypt(_transport, reply, PackageResponse.Parser);
             if (response.RequestId != envelope.RequestId || response.ResultCase == PackageResponse.ResultOneofCase.None)
@@ -77,7 +85,7 @@ public sealed class EncryptedHttpSession : IDisposable
         }
     }
 
-    private static async Task<byte[]> PostAsync(HttpClient http, string route, byte[] body, int limit,
+    private static async Task<byte[]> PostAsync(HttpClient http, Uri route, byte[] body, int limit,
         string? sessionId, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -91,6 +99,7 @@ public sealed class EncryptedHttpSession : IDisposable
         }
 
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        if (response.RequestMessage?.RequestUri != route) throw new InvalidDataException("Unexpected RPC redirect.");
         response.EnsureSuccessStatusCode();
         if (response.Content.Headers.ContentType?.MediaType != HttpNoiseProtocol.MediaType)
         {

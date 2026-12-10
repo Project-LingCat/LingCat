@@ -28,7 +28,13 @@ HTTP 首版使用 Noise.NET 的 `Noise_NK_25519_ChaChaPoly_SHA256`（底层依�
 
 推荐用管理员从可信环境导出的连接配置或二维码，包含服务器地址、协议版本和 Noise 服务端公钥；客户端导入后按服务器保存固定公钥。若后续提供可选的 `GET /.well-known/lingcat`，该接口用于发现地址和候选公钥。信任域名和 TLS 终止点的 HTTPS 部署可以用标准证书校验建立首次信任；普通 HTTP 或不信任代理的部署，推荐通过独立渠道核对 `SHA-256` 指纹（对原始 32 字节公钥计算），或直接导入可信公钥。从同一个不可信响应获取公钥和指纹不算独立核对。
 
-如果用户只有服务器地址，也可将 TOFU（首次使用时信任）作为显式选择：发现候选公钥、展示指纹，在用户接受且 Noise 握手成功后记录该服务器的公钥，再发送登录凭证。TOFU 能发现后续的公钥替换，但无法防止首次连接时的中间人；需要首连也可信时，应使用独立核对或导入。已固定的公钥变化时，HTTP 和 WebSocket 都应停止连接，不自动覆盖，直到通过可信渠道确认换钥。发现接口及客户端 TOFU 流程目前尚未实现。
+如果用户只有服务器地址，也可将 TOFU（首次使用时信任）作为显式选择：`ServerDiscovery.ConnectAsync` 在无固定公钥时要求调用方确认候选指纹，并在 Noise 握手成功后返回经过握手验证的公钥。客户端应用负责按服务器保存公钥，再发送登录凭证；之后把保存的公钥传回 `ConnectAsync`，并使用同一个公钥连接 WebSocket。TOFU 能发现后续的公钥替换，但无法防止首次连接时的中间人；需要首连也可信时，应使用独立核对或导入。发现的公钥与已固定公钥不符时不自动覆盖。
+
+### 发现入口与反代部署
+
+- 只输入站点地址时，请求 `GET /.well-known/lingcat`。`LingCat.Server` 从现有 Noise 私钥派生公钥，返回 JSON `version`、`public_key`（Base64）和 `base_path`（同源路径）。默认 `base_path` 为 `/`；部署在 `/lingcat/` 时设置 `Transport__BasePath=/lingcat/`。
+- 显式输入 `https://example.org/lingcat/` 时，客户端请求 `/lingcat/api/v1/discovery`，并以用户输入的路径为准，之后访问 `/lingcat/api/v1/session`、`/lingcat/api/v1/rpc` 和 `/lingcat/ws/v1`。反代可以保留或剥掉部署前缀；保留时由服务器的 `Transport:BasePath` 处理。
+- 如果反代只代理 `/lingcat/`，显式地址即可使用。若也想让用户只填站点地址，再单独把 `/.well-known/lingcat` 转给 LingCat，或由反代直接提供同格式文档；无需转发整个站点根路径。客户端 HTTP handler 建议关闭自动重定向。
 
 ## HTTP 会话与重试
 

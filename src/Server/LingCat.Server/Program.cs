@@ -46,13 +46,17 @@ builder.Services.AddSingleton<IMediaService>(services => new LocalMediaService(
     Path.Combine(builder.Environment.ContentRootPath, builder.Configuration["Media:Root"] ?? "media-data")));
 
 var app = builder.Build();
+var publicBasePath = ServerDiscovery.ValidateBasePath(app.Configuration["Transport:BasePath"] ?? "/");
 app.Services.GetRequiredService<ConfiguredAccounts>();
 await using (var db = await app.Services.GetRequiredService<IDbContextFactory<LingCatDbContext>>().CreateDbContextAsync())
 {
     await db.Database.MigrateAsync();
 }
 
+if (publicBasePath != "/") app.UsePathBase(publicBasePath.TrimEnd('/'));
+app.UseRouting();
 app.UseWebSockets();
+app.MapServerDiscovery(publicBasePath);
 app.MapEncryptedHttp();
 app.Map(WebSocketNoiseProtocol.Path, (HttpContext context, EncryptedWebSocketEndpoint endpoint) => endpoint.RunAsync(context));
 await app.RunAsync();

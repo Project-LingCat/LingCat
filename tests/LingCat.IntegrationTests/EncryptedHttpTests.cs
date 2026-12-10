@@ -59,6 +59,38 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Discovery_supports_root_and_explicit_mount_and_rejects_a_changed_pin()
+    {
+        await using var mounted = _factory.WithWebHostBuilder(builder => builder.ConfigureAppConfiguration((_, config) =>
+            config.AddInMemoryCollection(new Dictionary<string, string?> { ["Transport:BasePath"] = "/lingcat" })));
+        mounted.UseKestrel(0);
+        var address = new Uri(mounted.Services.GetRequiredService<IServer>().Features
+            .Get<IServerAddressesFeature>()!.Addresses.Single());
+        using var http = mounted.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = address, AllowAutoRedirect = false });
+        var discovered = await ServerDiscovery.ConnectAsync(http, address, null, (candidate, _) =>
+        {
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(_serverKey.PublicKey)), candidate.Fingerprint);
+            return Task.FromResult(true);
+        });
+        using var session = discovered.Session;
+        Assert.Equal("/lingcat/", discovered.Identity.BaseAddress.AbsolutePath);
+        Assert.Equal("/lingcat/ws/v1", discovered.Identity.WebSocketAddress.AbsolutePath);
+        Assert.Equal(address.Port, discovered.Identity.WebSocketAddress.Port);
+        Assert.Equal(_user.ToString("D"), (await session.SendAsync(Login(_user, _loginKey))).UserLogin.UserId);
+        using var events = await EncryptedWebSocketSession.ConnectAsync(discovered.Identity.WebSocketAddress,
+            discovered.Identity.GetPublicKey(), Login(_user, _loginKey).UserLogin);
+
+        var direct = await ServerDiscovery.ConnectAsync(http, new Uri(address, "/lingcat"), discovered.Identity.GetPublicKey());
+        using var directSession = direct.Session;
+        Assert.Equal(discovered.Identity, direct.Identity);
+        using var other = Noise.KeyPair.Generate();
+        await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() =>
+            ServerDiscovery.ConnectAsync(http, address, other.PublicKey));
+        await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() =>
+            ServerDiscovery.ConnectAsync(http, address, null));
+    }
+
+    [Fact]
     public async Task Plain_http_carries_encrypted_login_and_self_chat()
     {
         using var http = CreateClient();

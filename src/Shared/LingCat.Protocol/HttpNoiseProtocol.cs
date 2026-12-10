@@ -51,6 +51,18 @@ public static class HttpNoiseProtocol
     [DllImport("libsodium", EntryPoint = "crypto_scalarmult_curve25519", CallingConvention = CallingConvention.Cdecl)]
     private static extern int ValidateX25519(ref byte output, ref byte scalar, in byte publicKey);
 
+    public static byte[] DerivePublicKey(ReadOnlySpan<byte> privateKey)
+    {
+        if (privateKey.Length != 32) throw new ArgumentException("Expected a 32-byte private key.", nameof(privateKey));
+        var publicKey = new byte[32];
+        if (DeriveX25519(ref publicKey[0], in MemoryMarshal.GetReference(privateKey)) != 0)
+            throw new CryptographicException("Could not derive the Noise public key.");
+        return publicKey;
+    }
+
+    [DllImport("libsodium", EntryPoint = "crypto_scalarmult_curve25519_base", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int DeriveX25519(ref byte output, in byte scalar);
+
     public static byte[] Encrypt(Transport transport, IMessage message)
     {
         if (message.CalculateSize() > MaxRecordSize - TagSize)

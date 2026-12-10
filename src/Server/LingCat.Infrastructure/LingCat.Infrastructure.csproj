@@ -6,6 +6,7 @@
     <ProjectReference Include="..\Modules\LingCat.Modules.Chat\LingCat.Modules.Chat.csproj" />
     <ProjectReference Include="..\Modules\LingCat.Modules.Messaging\LingCat.Modules.Messaging.csproj" />
     <ProjectReference Include="..\Modules\LingCat.Modules.Media\LingCat.Modules.Media.csproj" />
+    <ProjectReference Include="..\Modules\LingCat.Modules.Groups\LingCat.Modules.Groups.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -6,6 +6,7 @@ public sealed record MyChatSummary(Guid ChatId, DateTimeOffset LastActivityAt, l
 public abstract record MyChatDetails;
 
 public sealed record MyDirectChatDetails(Guid PeerUserId) : MyChatDetails;
+public sealed record MyGroupChatDetails(Guid GroupId, string Name) : MyChatDetails;
 
 public interface IMyChatQuery
 {

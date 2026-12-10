@@ -4,6 +4,8 @@ using Google.Protobuf;
 
 using LingCat.Modules.Chat.Application;
 using LingCat.Modules.Chat.Domain.Entities;
+using LingCat.Modules.Groups.Application;
+using LingCat.Modules.Groups.Domain;
 using LingCat.Modules.Media.Application;
 using LingCat.Modules.Messaging.Application;
 using LingCat.Modules.Messaging.Domain;
@@ -51,7 +53,7 @@ internal static class EncryptedHttpEndpoints
 
     private static async Task<IResult> DispatchAsync(HttpContext context, HttpSessions sessions,
         ConfiguredAccounts accounts, IDirectChatStore chats, IMyChatQuery myChats, IChatMessageStore messages, IMediaService media,
-        RealtimeConnections realtime, TimeProvider clock)
+        IGroupStore groups, RealtimeConnections realtime, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var timeout = CreateTimeout(context);
@@ -70,7 +72,7 @@ internal static class EncryptedHttpEndpoints
             try
             {
                 var request = HttpNoiseProtocol.Decrypt(session.Transport, record, PackageRequest.Parser);
-                var response = await HandleAsync(request, session, accounts, chats, myChats, messages, media, realtime, clock, timeout.Token);
+                var response = await HandleAsync(request, session, accounts, chats, myChats, messages, media, groups, realtime, clock, timeout.Token);
                 var reply = HttpNoiseProtocol.Encrypt(session.Transport, response);
                 keep = session.RemainingLoginAttempts > 0;
                 return Results.Bytes(reply, HttpNoiseProtocol.MediaType);
@@ -97,7 +99,7 @@ internal static class EncryptedHttpEndpoints
 
     private static async Task<PackageResponse> HandleAsync(PackageRequest request, HttpSessions.Session session,
         ConfiguredAccounts accounts, IDirectChatStore chats, IMyChatQuery myChats, IChatMessageStore messages, IMediaService media,
-        RealtimeConnections realtime, TimeProvider clock,
+        IGroupStore groups, RealtimeConnections realtime, TimeProvider clock,
         CancellationToken cancellationToken)
     {
         var response = new PackageResponse { RequestId = request.RequestId };
@@ -120,6 +122,26 @@ internal static class EncryptedHttpEndpoints
         }
 
         if (session.UserId is not Guid caller) return Fail(RpcError.Unauthenticated);
+        if (request.CreateGroup is { } createGroup)
+        {
+            if (!Group.IsValidName(createGroup.Name.Trim())) return Fail(RpcError.InvalidRequest);
+            var group = await groups.CreateAsync(caller, createGroup.Name, cancellationToken);
+            response.CreateGroup = new CreateGroupResponse
+            {
+                GroupId = group.Id.ToString("D"), ChatId = group.ChatId.ToString("D"), Name = group.Name
+            };
+            return response;
+        }
+
+        if (request.AddGroupMember is { } add)
+        {
+            if (!TryId(add.GroupId, out var groupId) || !TryId(add.UserId, out var memberId)) return Fail(RpcError.InvalidRequest);
+            if (!accounts.Contains(memberId) || !await groups.AddMemberAsync(caller, groupId, memberId, cancellationToken))
+                return Fail(RpcError.NotFound);
+            response.AddGroupMember = new AddGroupMemberResponse();
+            return response;
+        }
+
         if (request.GetMyChats is { } list)
         {
             Guid cursor = default;
@@ -222,6 +244,8 @@ internal static class EncryptedHttpEndpoints
         };
         if (summary.Details is MyDirectChatDetails direct)
             info.Direct = new MyDirectChatInfo { PeerUserId = direct.PeerUserId.ToString("D") };
+        else if (summary.Details is MyGroupChatDetails group)
+            info.Group = new MyGroupChatInfo { GroupId = group.GroupId.ToString("D"), Name = group.Name };
         else
             throw new InvalidOperationException("Unsupported conversation type.");
         return info;

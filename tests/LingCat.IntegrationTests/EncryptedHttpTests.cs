@@ -21,8 +21,10 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
     private readonly Noise.KeyPair _serverKey = Noise.KeyPair.Generate();
     private readonly Guid _user = Guid.NewGuid();
     private readonly Guid _otherUser = Guid.NewGuid();
+    private readonly Guid _outsider = Guid.NewGuid();
     private readonly byte[] _loginKey = RandomNumberGenerator.GetBytes(32);
     private readonly byte[] _otherLoginKey = RandomNumberGenerator.GetBytes(32);
+    private readonly byte[] _outsiderKey = RandomNumberGenerator.GetBytes(32);
     private readonly DirectoryInfo _mediaRoot = Directory.CreateTempSubdirectory("lingcat-media-");
     private readonly SqliteConnection _anchor = new($"Data Source=lingcat-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False;Foreign Keys=True");
     private WebApplicationFactory<Program> _factory = null!;
@@ -37,6 +39,7 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
                 ["Transport:PrivateKey"] = Convert.ToBase64String(_serverKey.PrivateKey),
                 [$"Transport:Accounts:{_user:D}"] = Convert.ToBase64String(SHA256.HashData(_loginKey)),
                 [$"Transport:Accounts:{_otherUser:D}"] = Convert.ToBase64String(SHA256.HashData(_otherLoginKey)),
+                [$"Transport:Accounts:{_outsider:D}"] = Convert.ToBase64String(SHA256.HashData(_outsiderKey)),
                 ["ConnectionStrings:LingCat"] = _anchor.ConnectionString,
                 ["Media:Root"] = _mediaRoot.FullName
             }));
@@ -52,6 +55,7 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         _serverKey.Dispose();
         CryptographicOperations.ZeroMemory(_loginKey);
         CryptographicOperations.ZeroMemory(_otherLoginKey);
+        CryptographicOperations.ZeroMemory(_outsiderKey);
     }
 
     [Fact]
@@ -484,6 +488,66 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
 
         list.GetMyChats.AfterChatId = "invalid";
         Assert.Equal(RpcError.InvalidRequest, (await sender.SendAsync(list)).Error.Code);
+    }
+
+    [Fact]
+    public async Task Group_members_discover_chat_receive_events_and_read_attachments()
+    {
+        using var http = CreateClient();
+        using var owner = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        using var member = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        using var outsider = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var self = await OpenSelfChatAsync(owner);
+        await member.SendAsync(Login(_otherUser, _otherLoginKey));
+        await outsider.SendAsync(Login(_outsider, _outsiderKey));
+        var room = (await owner.SendAsync(new PackageRequest { CreateGroup = new() { Name = "测试群" } })).CreateGroup;
+        var join = new PackageRequest { AddGroupMember = new() { GroupId = room.GroupId, UserId = _otherUser.ToString("D") } };
+        var list = new PackageRequest { GetMyChats = new() { Limit = 1 } };
+        Assert.Equal(RpcError.NotFound, (await outsider.SendAsync(join)).Error.Code);
+        Assert.Empty((await member.SendAsync(list)).GetMyChats.Chats);
+        Assert.NotNull((await owner.SendAsync(join)).AddGroupMember);
+        Assert.NotNull((await owner.SendAsync(join)).AddGroupMember);
+        Assert.Empty((await outsider.SendAsync(list)).GetMyChats.Chats);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var endpoint = new UriBuilder(http.BaseAddress!) { Scheme = "ws", Path = WebSocketNoiseProtocol.Path }.Uri;
+        using var events = await EncryptedWebSocketSession.ConnectAsync(endpoint, _serverKey.PublicKey,
+            Login(_otherUser, _otherLoginKey).UserLogin, timeout.Token);
+        var bytes = new byte[] { 42, 7 };
+        var resource = await UploadAsync(owner, bytes);
+        var send = new PackageRequest { SendChatMessage = new()
+        {
+            ChatId = room.ChatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "[附件]",
+            Entities = { new MessageEntity { Type = MessageEntityType.Attachment, Length = 4,
+                Attachment = new() { ResourceId = resource, Name = "group.bin" } } }
+        } };
+        Assert.Equal(RpcError.NotFound, (await outsider.SendAsync(send)).Error.Code);
+        var saved = (await owner.SendAsync(send)).SendChatMessage.Message;
+        Assert.Equal(saved, (await events.ReceiveAsync(timeout.Token))?.ChatMessageCreated.Message);
+        var summary = Assert.Single((await member.SendAsync(list)).GetMyChats.Chats);
+        Assert.Equal(room.GroupId, summary.Group.GroupId);
+        Assert.Equal(room.Name, summary.Group.Name);
+        Assert.Equal(saved.Sequence, summary.LastMessageSequence);
+        var firstPage = (await owner.SendAsync(list)).GetMyChats;
+        Assert.NotEmpty(firstPage.NextAfterChatId);
+        var next = list.Clone();
+        next.GetMyChats.AfterChatId = firstPage.NextAfterChatId;
+        var secondPage = (await owner.SendAsync(next)).GetMyChats;
+        Assert.Empty(secondPage.NextAfterChatId);
+        Assert.Equal(new[] { self, room.ChatId }.Order(), firstPage.Chats.Concat(secondPage.Chats).Select(chat => chat.ChatId).Order());
+
+        var history = new PackageRequest { GetChatMessages = new() { ChatId = summary.ChatId } };
+        Assert.Equal(saved, Assert.Single((await member.SendAsync(history)).GetChatMessages.Messages));
+        Assert.Equal(RpcError.NotFound, (await outsider.SendAsync(history)).Error.Code);
+        var download = new PackageRequest { ReadMediaChunk = new() { ResourceId = resource, MessageId = saved.MessageId } };
+        Assert.Equal(bytes, (await member.SendAsync(download)).Media.Data.ToByteArray());
+        Assert.Equal(RpcError.NotFound, (await outsider.SendAsync(download)).Error.Code);
+        var reply = (await member.SendAsync(new PackageRequest { SendChatMessage = new()
+        {
+            ChatId = room.ChatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "收到"
+        } })).SendChatMessage.Message;
+        Assert.Equal(saved.Sequence + 1, reply.Sequence);
+        Assert.Equal(_otherUser.ToString("D"), reply.SenderId);
     }
 
     private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)

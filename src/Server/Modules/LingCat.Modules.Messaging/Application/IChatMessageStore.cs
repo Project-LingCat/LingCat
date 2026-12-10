@@ -6,10 +6,8 @@ namespace LingCat.Modules.Messaging.Application;
 
 public enum SendMessageStatus { Success, NotFound, Conflict }
 
-public sealed record DirectMessageRecipients(Guid UserAId, Guid UserBId);
-
 public sealed record SendMessageResult(SendMessageStatus Status, Message? Message = null,
-    DirectMessageRecipients? NewMessageRecipients = null);
+    IReadOnlyList<Guid>? NewMessageRecipients = null);
 
 public sealed record ChatMessagePage(IReadOnlyList<Message> Messages, long NextAfterSequence, bool HasMore);
 

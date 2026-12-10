@@ -128,13 +128,13 @@ public sealed class LocalMediaService(IDbContextFactory<LingCatDbContext> contex
     public async Task<MediaResult> ReadAsync(Guid caller, Guid resource, Guid? message, long offset, CancellationToken ct)
     {
         await using var db = await contexts.CreateDbContextAsync(ct);
+        var memberChats = db.ChatIdsFor(caller);
         var blob = await (from item in db.Set<MediaResource>()
             where item.Id == resource && (item.OwnerId == caller || (message != null &&
                 (from reference in db.Set<MessageMediaReference>()
                  join msg in db.Messages on reference.MessageId equals msg.Id
-                 join chat in db.DirectChats on msg.ChatId equals chat.ChatId
-                 where reference.ResourceId == resource && reference.MessageId == message
-                     && (chat.UserAId == caller || chat.UserBId == caller)
+                  where reference.ResourceId == resource && reference.MessageId == message
+                      && memberChats.Contains(msg.ChatId)
                  select reference).Any()))
             join stored in db.Set<MediaBlob>() on item.BlobHash equals stored.Sha256
             select stored).SingleOrDefaultAsync(ct);

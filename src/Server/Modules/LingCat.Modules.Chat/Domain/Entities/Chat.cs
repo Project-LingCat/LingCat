@@ -6,13 +6,15 @@ public sealed class Chat
     {
     }
 
-    internal Chat(DateTimeOffset now)
+    internal Chat(DateTimeOffset now, ChatType type = ChatType.Direct)
     {
         Id = Guid.NewGuid();
-        Type = ChatType.Direct;
+        Type = type;
         CreatedAt = now.ToUniversalTime();
         LastActivityAt = CreatedAt;
     }
+
+    public static Chat CreateGroup(DateTimeOffset now) => new(now, ChatType.Group);
 
     public Guid Id { get; private set; }
 

@@ -132,6 +132,45 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("LingCat.Modules.Groups.Domain.Group", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ChatId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChatId")
+                        .IsUnique();
+
+                    b.ToTable("Groups", (string)null);
+                });
+
+            modelBuilder.Entity("LingCat.Modules.Groups.Domain.GroupMember", b =>
+                {
+                    b.Property<Guid>("GroupId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("GroupId", "UserId");
+
+                    b.HasIndex("UserId", "GroupId");
+
+                    b.ToTable("GroupMembers", (string)null);
+                });
+
             modelBuilder.Entity("LingCat.Modules.Messaging.Domain.Message", b =>
                 {
                     b.Property<Guid>("Id")
@@ -218,6 +257,24 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Chat");
+                });
+
+            modelBuilder.Entity("LingCat.Modules.Groups.Domain.Group", b =>
+                {
+                    b.HasOne("LingCat.Modules.Chat.Domain.Entities.Chat", null)
+                        .WithOne()
+                        .HasForeignKey("LingCat.Modules.Groups.Domain.Group", "ChatId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LingCat.Modules.Groups.Domain.GroupMember", b =>
+                {
+                    b.HasOne("LingCat.Modules.Groups.Domain.Group", null)
+                        .WithMany()
+                        .HasForeignKey("GroupId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("LingCat.Modules.Messaging.Domain.Message", b =>

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 
 using LingCat.Infrastructure.Persistence;
 using LingCat.Modules.Chat.Application;
+using LingCat.Modules.Groups.Application;
 using LingCat.Modules.Media.Application;
 using LingCat.Modules.Messaging.Application;
 using LingCat.Protocol;
@@ -38,6 +39,7 @@ builder.Services.AddDbContextFactory<LingCatDbContext>(options => options.UseSql
     builder.Configuration.GetConnectionString("LingCat") ?? "Data Source=lingcat.db;Foreign Keys=True"));
 builder.Services.AddSingleton<IDirectChatStore, SqliteDirectChatStore>();
 builder.Services.AddSingleton<IMyChatQuery, SqliteMyChatQuery>();
+builder.Services.AddSingleton<IGroupStore, SqliteGroupStore>();
 builder.Services.AddSingleton<IChatMessageStore, SqliteChatMessageStore>();
 builder.Services.AddSingleton<IMediaService>(services => new LocalMediaService(
     services.GetRequiredService<IDbContextFactory<LingCatDbContext>>(), services.GetRequiredService<TimeProvider>(),

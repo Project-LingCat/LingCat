@@ -1,6 +1,5 @@
 using System.Threading.Channels;
 
-using LingCat.Modules.Messaging.Application;
 using LingCat.Protocol.V1;
 
 namespace LingCat.Server.Transport;
@@ -25,13 +24,12 @@ internal sealed class RealtimeConnections
         }
     }
 
-    public void Publish(DirectMessageRecipients recipients, ChatMessageInfo message)
+    public void Publish(IReadOnlyList<Guid> recipients, ChatMessageInfo message)
     {
         var packet = new PackageEvent { ChatMessageCreated = new ChatMessageCreated { Message = message } };
         lock (_gate)
         {
-            PublishTo(recipients.UserAId, packet);
-            if (recipients.UserBId != recipients.UserAId) PublishTo(recipients.UserBId, packet);
+            foreach (var recipient in recipients) PublishTo(recipient, packet);
         }
     }
 

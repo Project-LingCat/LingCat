@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 
-using LingCat.Modules.Chat.Domain.Entities;
 using LingCat.Modules.Messaging.Application;
 using LingCat.Modules.Messaging.Domain;
 
@@ -24,9 +23,9 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
         await using var transaction = connection.BeginTransaction(deferred: false);
         await db.Database.UseTransactionAsync(transaction, cancellationToken);
 
-        var direct = await ForParticipant(db, chatId, senderId).Include(chat => chat.Chat)
-            .SingleOrDefaultAsync(cancellationToken);
-        if (direct is null) return new(SendMessageStatus.NotFound);
+        var memberChats = db.ChatIdsFor(senderId);
+        var chat = await db.Chats.SingleOrDefaultAsync(x => x.Id == chatId && memberChats.Contains(x.Id), cancellationToken);
+        if (chat is null) return new(SendMessageStatus.NotFound);
 
         var existing = await db.Messages.AsNoTracking().SingleOrDefaultAsync(message => message.ChatId == chatId
             && message.SenderId == senderId && message.ClientMessageId == clientMessageId, cancellationToken);
@@ -47,13 +46,14 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
 
         var now = clock.GetUtcNow();
         var id = Guid.NewGuid();
-        var sequence = direct.Chat.RecordMessage(id, now);
+        var sequence = chat.RecordMessage(id, now);
         var message = Message.Create(id, chatId, senderId, clientMessageId, sequence, text, entities, now);
         db.Messages.Add(message);
         db.AddRange(resources.Select(resource => new MessageMediaReference(id, resource)));
+        var recipients = await db.RecipientsFor(chatId).ToListAsync(cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        return new(SendMessageStatus.Success, message, new(direct.UserAId, direct.UserBId));
+        return new(SendMessageStatus.Success, message, recipients);
     }
 
     public async Task<ChatMessagePage?> ReadAsync(Guid chatId, Guid callerId, long afterSequence, int limit,
@@ -64,9 +64,10 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, IChatMessageStore.MaxPageSize);
 
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
-        var page = await ForParticipant(db, chatId, callerId).AsNoTracking().Select(chat => new
+        var memberChats = db.ChatIdsFor(callerId);
+        var page = await db.Chats.AsNoTracking().Where(chat => chat.Id == chatId && memberChats.Contains(chat.Id)).Select(chat => new
         {
-            Messages = db.Messages.Where(message => message.ChatId == chat.ChatId && message.Sequence > afterSequence)
+            Messages = db.Messages.Where(message => message.ChatId == chat.Id && message.Sequence > afterSequence)
                 .OrderBy(message => message.Sequence).Take(limit + 1).ToList()
         }).SingleOrDefaultAsync(cancellationToken);
         if (page is null) return null;
@@ -76,6 +77,4 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
         return new(page.Messages, page.Messages.Count == 0 ? afterSequence : page.Messages[^1].Sequence, hasMore);
     }
 
-    private static IQueryable<DirectChat> ForParticipant(LingCatDbContext db, Guid chatId, Guid userId) =>
-        db.DirectChats.Where(chat => chat.ChatId == chatId && (chat.UserAId == userId || chat.UserBId == userId));
 }

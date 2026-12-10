@@ -17,6 +17,8 @@ message PackageRequest {
     SetUserAvatarRequest set_user_avatar = 11;
     ReadUserAvatarRequest read_user_avatar = 12;
     GetMyChatsRequest get_my_chats = 13;
+    CreateGroupRequest create_group = 14;
+    AddGroupMemberRequest add_group_member = 15;
   }
 }
 
@@ -31,6 +33,8 @@ message PackageResponse {
     GetChatMessagesResponse get_chat_messages = 7;
     MediaOperationResponse media = 8;
     GetMyChatsResponse get_my_chats = 9;
+    CreateGroupResponse create_group = 10;
+    AddGroupMemberResponse add_group_member = 11;
   }
 }
 
@@ -63,7 +67,12 @@ message MyChatInfo {
 }
 
 message MyDirectChatInfo { string peer_user_id = 1; }
-message MyGroupChatInfo { string group_id = 1; }
+message MyGroupChatInfo { string group_id = 1; string name = 2; }
+
+message CreateGroupRequest { string name = 1; }
+message CreateGroupResponse { string group_id = 1; string chat_id = 2; string name = 3; }
+message AddGroupMemberRequest { string group_id = 1; string user_id = 2; }
+message AddGroupMemberResponse {}
 
 message DirectChatInfo {
   string chat_id = 1;

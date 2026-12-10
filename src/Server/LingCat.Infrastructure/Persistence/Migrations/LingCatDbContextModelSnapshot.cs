@@ -17,6 +17,74 @@ namespace LingCat.Infrastructure.Persistence.Migrations
 #pragma warning disable 612, 618
             modelBuilder.HasAnnotation("ProductVersion", "10.0.15");
 
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.MediaBlob", b =>
+                {
+                    b.Property<string>("Sha256")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Sha256");
+
+                    b.ToTable("MediaBlobs", (string)null);
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.MediaResource", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BlobHash")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BlobHash");
+
+                    b.ToTable("MediaResources", (string)null);
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.MessageMediaReference", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("MessageId", "ResourceId");
+
+                    b.HasIndex("ResourceId");
+
+                    b.ToTable("MessageMediaReferences", (string)null);
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.UserAvatar", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("ResourceId");
+
+                    b.ToTable("UserAvatars", (string)null);
+                });
+
             modelBuilder.Entity("LingCat.Modules.Chat.Domain.Entities.Chat", b =>
                 {
                     b.Property<Guid>("Id")
@@ -106,6 +174,39 @@ namespace LingCat.Infrastructure.Persistence.Migrations
                         {
                             t.HasCheckConstraint("CK_Messages_Sequence", "\"Sequence\" > 0");
                         });
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.MediaResource", b =>
+                {
+                    b.HasOne("LingCat.Infrastructure.Persistence.MediaBlob", null)
+                        .WithMany()
+                        .HasForeignKey("BlobHash")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.MessageMediaReference", b =>
+                {
+                    b.HasOne("LingCat.Modules.Messaging.Domain.Message", null)
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("LingCat.Infrastructure.Persistence.MediaResource", null)
+                        .WithMany()
+                        .HasForeignKey("ResourceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("LingCat.Infrastructure.Persistence.UserAvatar", b =>
+                {
+                    b.HasOne("LingCat.Infrastructure.Persistence.MediaResource", null)
+                        .WithMany()
+                        .HasForeignKey("ResourceId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("LingCat.Modules.Chat.Domain.Entities.DirectChat", b =>

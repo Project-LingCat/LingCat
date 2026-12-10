@@ -23,6 +23,7 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
     private readonly Guid _otherUser = Guid.NewGuid();
     private readonly byte[] _loginKey = RandomNumberGenerator.GetBytes(32);
     private readonly byte[] _otherLoginKey = RandomNumberGenerator.GetBytes(32);
+    private readonly DirectoryInfo _mediaRoot = Directory.CreateTempSubdirectory("lingcat-media-");
     private readonly SqliteConnection _anchor = new($"Data Source=lingcat-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Pooling=False;Foreign Keys=True");
     private WebApplicationFactory<Program> _factory = null!;
 
@@ -36,7 +37,8 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
                 ["Transport:PrivateKey"] = Convert.ToBase64String(_serverKey.PrivateKey),
                 [$"Transport:Accounts:{_user:D}"] = Convert.ToBase64String(SHA256.HashData(_loginKey)),
                 [$"Transport:Accounts:{_otherUser:D}"] = Convert.ToBase64String(SHA256.HashData(_otherLoginKey)),
-                ["ConnectionStrings:LingCat"] = _anchor.ConnectionString
+                ["ConnectionStrings:LingCat"] = _anchor.ConnectionString,
+                ["Media:Root"] = _mediaRoot.FullName
             }));
         });
         _factory.UseKestrel(0);
@@ -46,6 +48,7 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
     {
         await _factory.DisposeAsync();
         await _anchor.DisposeAsync();
+        _mediaRoot.Delete(recursive: true);
         _serverKey.Dispose();
         CryptographicOperations.ZeroMemory(_loginKey);
         CryptographicOperations.ZeroMemory(_otherLoginKey);
@@ -174,11 +177,11 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         var firstFile = new MessageEntity
         {
             Type = MessageEntityType.Attachment, Offset = 4, Length = 4,
-            Attachment = new InlineAttachment { ResourceId = Guid.NewGuid().ToString("D"), Name = "图.png" }
+            Attachment = new InlineAttachment { ResourceId = await UploadAsync(session, [1, 2]), Name = "图.png" }
         };
         var secondFile = firstFile.Clone();
         secondFile.Offset = 10;
-        secondFile.Attachment.ResourceId = Guid.NewGuid().ToString("D");
+        secondFile.Attachment.ResourceId = await UploadAsync(session, [3, 4]);
         secondFile.Attachment.Name = "文档.pdf";
         var bold = new MessageEntity { Type = MessageEntityType.Bold, Offset = 2, Length = 2 };
         var link = new MessageEntity { Type = MessageEntityType.Link, Offset = 14, Length = 2, Target = "https://example.org/" };
@@ -242,6 +245,105 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         var secondPage = (await session.SendAsync(read)).GetChatMessages;
         Assert.False(secondPage.HasMore);
         Assert.Equal(Enumerable.Range(1, 8).Select(i => (long)i), firstPage.Messages.Concat(secondPage.Messages).Select(m => m.Sequence));
+    }
+
+    [Fact]
+    public async Task Media_deduplicates_files_but_authorizes_each_message_resource_separately()
+    {
+        using var http = CreateClient();
+        using var owner = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        using var peer = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        await owner.SendAsync(Login(_user, _loginKey));
+        await peer.SendAsync(Login(_otherUser, _otherLoginKey));
+        var chat = (await owner.SendAsync(new PackageRequest
+        {
+            GetOrCreateDirectChat = new() { PeerUserId = _otherUser.ToString("D") }
+        })).GetOrCreateDirectChat.Chat;
+        var data = RandomNumberGenerator.GetBytes(13_000);
+        var resource = await UploadAsync(owner, data);
+        var separate = await UploadAsync(peer, data);
+        Assert.NotEqual(resource, separate);
+        Assert.Single(Directory.EnumerateFiles(Path.Combine(_mediaRoot.FullName, "blobs"), "*", SearchOption.AllDirectories));
+
+        var read = new PackageRequest { ReadMediaChunk = new() { ResourceId = resource } };
+        Assert.Equal(RpcError.NotFound, (await peer.SendAsync(read)).Error.Code);
+        var send = new SendChatMessageRequest
+        {
+            ChatId = chat.ChatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = "[附件][附件]"
+        };
+        send.Entities.Add(new MessageEntity
+        {
+            Type = MessageEntityType.Attachment, Length = 4, Attachment = new() { ResourceId = separate, Name = "one" }
+        });
+        send.Entities.Add(new MessageEntity
+        {
+            Type = MessageEntityType.Attachment, Offset = 4, Length = 4, Attachment = new() { ResourceId = resource, Name = "two" }
+        });
+        Assert.Equal(RpcError.NotFound, (await owner.SendAsync(new PackageRequest { SendChatMessage = send })).Error.Code);
+        send.Entities[0].Attachment.ResourceId = resource;
+        var message = (await owner.SendAsync(new PackageRequest { SendChatMessage = send })).SendChatMessage.Message;
+        Assert.Equal(1, message.Sequence);
+        Assert.Equal(2, message.Entities.Count);
+        read.ReadMediaChunk.MessageId = message.MessageId;
+        var first = (await peer.SendAsync(read)).Media;
+        read.ReadMediaChunk.Offset = first.NextOffset;
+        var second = (await peer.SendAsync(read)).Media;
+        Assert.Equal(data, first.Data.Concat(second.Data).ToArray());
+        Assert.Equal(data.Length, second.NextOffset);
+    }
+
+    [Fact]
+    public async Task Avatar_requires_owned_image_and_is_readable_as_current_profile_photo()
+    {
+        using var http = CreateClient();
+        using var owner = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        using var viewer = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        await owner.SendAsync(Login(_user, _loginKey));
+        await viewer.SendAsync(Login(_otherUser, _otherLoginKey));
+
+        using var image = new SkiaSharp.SKBitmap(1, 1);
+        image.Erase(SkiaSharp.SKColors.Red);
+        using var bytes = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+        var photo = bytes.ToArray();
+        var resource = await UploadAsync(owner, photo);
+        var invalidResource = await UploadAsync(owner, [1, 2, 3]);
+        var set = new PackageRequest { SetUserAvatar = new() { ResourceId = invalidResource } };
+        Assert.Equal(RpcError.InvalidRequest, (await owner.SendAsync(set)).Error.Code);
+        set.SetUserAvatar.ResourceId = resource;
+        Assert.Equal(RpcError.NotFound, (await viewer.SendAsync(set)).Error.Code);
+        Assert.Equal(resource, (await owner.SendAsync(set)).Media.ResourceId);
+
+        var read = new PackageRequest { ReadUserAvatar = new() { UserId = _user.ToString("D") } };
+        var response = (await viewer.SendAsync(read)).Media;
+        Assert.Equal("image/png", response.ContentType);
+        Assert.Equal(photo, response.Data.ToByteArray());
+        var generic = new PackageRequest { ReadMediaChunk = new() { ResourceId = resource } };
+        Assert.Equal(RpcError.NotFound, (await viewer.SendAsync(generic)).Error.Code);
+        await owner.SendAsync(new PackageRequest { SetUserAvatar = new() });
+        Assert.Equal(RpcError.NotFound, (await viewer.SendAsync(read)).Error.Code);
+        Assert.Equal(photo, (await owner.SendAsync(generic)).Media.Data.ToByteArray());
+    }
+
+    private static async Task<string> UploadAsync(EncryptedHttpSession session, byte[] bytes)
+    {
+        var begin = await session.SendAsync(new PackageRequest { BeginMediaUpload = new() { Size = bytes.Length } });
+        var uploadId = begin.Media.UploadId;
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            int length = Math.Min(12 * 1024, bytes.Length - offset);
+            var write = new PackageRequest { WriteMediaChunk = new()
+            {
+                UploadId = uploadId, Offset = offset, Data = ByteString.CopyFrom(bytes, offset, length)
+            } };
+            var result = await session.SendAsync(write);
+            Assert.Equal(offset + length, result.Media.NextOffset);
+            if (offset == 0) Assert.Equal(result.Media, (await session.SendAsync(write)).Media);
+            offset += length;
+        }
+        var finish = new PackageRequest { CompleteMediaUpload = new() { UploadId = uploadId } };
+        var completed = (await session.SendAsync(finish)).Media;
+        Assert.Equal(completed, (await session.SendAsync(finish)).Media);
+        return completed.ResourceId;
     }
 
     private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)

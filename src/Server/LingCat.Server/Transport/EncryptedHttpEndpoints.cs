@@ -4,6 +4,7 @@ using Google.Protobuf;
 
 using LingCat.Modules.Chat.Application;
 using LingCat.Modules.Chat.Domain.Entities;
+using LingCat.Modules.Media.Application;
 using LingCat.Modules.Messaging.Application;
 using LingCat.Modules.Messaging.Domain;
 using LingCat.Protocol;
@@ -49,7 +50,7 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<IResult> DispatchAsync(HttpContext context, HttpSessions sessions,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, TimeProvider clock)
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media, TimeProvider clock)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var timeout = CreateTimeout(context);
@@ -68,7 +69,7 @@ internal static class EncryptedHttpEndpoints
             try
             {
                 var request = HttpNoiseProtocol.Decrypt(session.Transport, record, PackageRequest.Parser);
-                var response = await HandleAsync(request, session, accounts, chats, messages, clock, timeout.Token);
+                var response = await HandleAsync(request, session, accounts, chats, messages, media, clock, timeout.Token);
                 var reply = HttpNoiseProtocol.Encrypt(session.Transport, response);
                 keep = session.RemainingLoginAttempts > 0;
                 return Results.Bytes(reply, HttpNoiseProtocol.MediaType);
@@ -94,7 +95,7 @@ internal static class EncryptedHttpEndpoints
     }
 
     private static async Task<PackageResponse> HandleAsync(PackageRequest request, HttpSessions.Session session,
-        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, TimeProvider clock,
+        ConfiguredAccounts accounts, IDirectChatStore chats, IChatMessageStore messages, IMediaService media, TimeProvider clock,
         CancellationToken cancellationToken)
     {
         var response = new PackageResponse { RequestId = request.RequestId };
@@ -117,6 +118,7 @@ internal static class EncryptedHttpEndpoints
         }
 
         if (session.UserId is not Guid caller) return Fail(RpcError.Unauthenticated);
+        if (await MediaRpc.HandleAsync(request, response, caller, accounts, media, cancellationToken)) return response;
         if (request.SendChatMessage is { } send)
         {
             if (!TryId(send.ChatId, out var target) || !TryId(send.ClientMessageId, out var clientId)

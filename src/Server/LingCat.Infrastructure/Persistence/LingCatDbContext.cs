@@ -15,5 +15,6 @@ public sealed class LingCatDbContext(DbContextOptions<LingCatDbContext> options)
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(LingCatDbContext).Assembly);
+        modelBuilder.ConfigureMedia();
     }
 }

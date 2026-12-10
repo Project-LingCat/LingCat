@@ -9,6 +9,7 @@
 # Local LingCat SQLite database and sidecar files
 lingcat.db
 lingcat.db-*
+media-data/
 
 # User-specific files
 *.rsuser

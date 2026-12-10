@@ -37,11 +37,20 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
                 : new(SendMessageStatus.Conflict);
         }
 
+        var resources = entities.Where(entity => entity.Attachment is not null)
+            .Select(entity => entity.Attachment!.ResourceId).Distinct().ToArray();
+        if (resources.Length != 0 && await db.Set<MediaResource>()
+            .CountAsync(resource => resource.OwnerId == senderId && resources.Contains(resource.Id), cancellationToken) != resources.Length)
+        {
+            return new(SendMessageStatus.NotFound);
+        }
+
         var now = clock.GetUtcNow();
         var id = Guid.NewGuid();
         var sequence = direct.Chat.RecordMessage(id, now);
         var message = Message.Create(id, chatId, senderId, clientMessageId, sequence, text, entities, now);
         db.Messages.Add(message);
+        db.AddRange(resources.Select(resource => new MessageMediaReference(id, resource)));
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return new(SendMessageStatus.Success, message);

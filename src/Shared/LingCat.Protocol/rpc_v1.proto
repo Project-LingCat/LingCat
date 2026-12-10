@@ -10,6 +10,12 @@ message PackageRequest {
     QueryChatInfoRequest query_chat_info = 4;
     SendChatMessageRequest send_chat_message = 5;
     GetChatMessagesRequest get_chat_messages = 6;
+    BeginMediaUploadRequest begin_media_upload = 7;
+    WriteMediaChunkRequest write_media_chunk = 8;
+    CompleteMediaUploadRequest complete_media_upload = 9;
+    ReadMediaChunkRequest read_media_chunk = 10;
+    SetUserAvatarRequest set_user_avatar = 11;
+    ReadUserAvatarRequest read_user_avatar = 12;
   }
 }
 
@@ -22,6 +28,7 @@ message PackageResponse {
     QueryChatInfoResponse query_chat_info = 5;
     SendChatMessageResponse send_chat_message = 6;
     GetChatMessagesResponse get_chat_messages = 7;
+    MediaOperationResponse media = 8;
   }
 }
 
@@ -111,4 +118,21 @@ enum RpcError {
   RPC_ERROR_NOT_FOUND = 3;
   RPC_ERROR_ALREADY_AUTHENTICATED = 4;
   RPC_ERROR_CONFLICT = 5;
+  RPC_ERROR_BUSY = 6;
+}
+
+message BeginMediaUploadRequest { int64 size = 1; }
+message WriteMediaChunkRequest { string upload_id = 1; int64 offset = 2; bytes data = 3; }
+message CompleteMediaUploadRequest { string upload_id = 1; }
+message ReadMediaChunkRequest { string resource_id = 1; string message_id = 2; int64 offset = 3; }
+message SetUserAvatarRequest { string resource_id = 1; }
+message ReadUserAvatarRequest { string user_id = 1; int64 offset = 2; string resource_id = 3; }
+
+message MediaOperationResponse {
+  string upload_id = 1;
+  string resource_id = 2;
+  int64 next_offset = 3;
+  int64 size = 4;
+  bytes data = 5;
+  string content_type = 6;
 }

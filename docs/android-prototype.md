@@ -31,7 +31,13 @@ Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，
 
 响应通过 `PackageResponse.parseFrom(bytes)` 读取；业务错误仍是 `PackageResponse.error`。返回 `null` 表示无效句柄、请求无效或传输失败。传输失败时桥接层关闭该会话，客户端可用 `closeHttpSession(handle)` 统一清理，再建立新会话；该关闭操作可重复调用。正常结束也应在 `finally` 中关闭句柄。
 
-握手探测还会用新会话发送一条未登录的 `GetMyChatsRequest`，确认能解码加密的 `Unauthenticated` 响应，并检查关闭后的句柄不可再用。此原型是诊断页，尚未接入 Android 登录和聊天界面。
+握手探测还会发送一条未登录的 `GetMyChatsRequest`，确认能解码加密的 `Unauthenticated` 响应，并检查关闭后的句柄不可再用。
+
+## 登录、列表和切换账号
+
+填入服务器 URL、可信 Noise 公钥、用户 UUID 和登录 Key，点击 **Add and sign in**。登录成功后保存账号，并分页加载私聊、自聊和群聊。已保存的账号通过 **Switch** 切换；关闭旧会话并清空旧列表后才登录新账号。**Refresh chats** 会重新握手并读取列表，**Forget saved account** 删除本机保存的账号。登录 Key 使用 Android Keystore 的 AES-GCM 密钥加密，公钥固定校验仍在握手时执行。重开应用可以选回已保存的账号。
+
+下一批 JNI 接口建议优先支持独立的 WebSocket 会话（打开、可取消地等待事件、关闭），以及可区分公钥变化、超时和断线的错误结果。服务器发现和指纹展示可随后导出给 Android 的首次连接界面。业务 RPC 继续复用 `sendHttpRequest`，账号存储和切换留在 Java 层。
 
 ## Android 版本兼容性
 

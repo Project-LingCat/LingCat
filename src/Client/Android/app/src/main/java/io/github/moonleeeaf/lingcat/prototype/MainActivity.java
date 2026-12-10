@@ -5,10 +5,14 @@ import android.os.Bundle;
 import android.text.InputType;
 import android.util.Base64;
 import android.util.Log;
+import android.app.AlertDialog;
 import android.widget.LinearLayout;
 import android.widget.EditText;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -20,14 +24,23 @@ import trikita.anvil.RenderableView;
 import static trikita.anvil.DSL.*;
 
 public final class MainActivity extends Activity {
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    // Serializes teardown and connection attempts even across Activity recreation.
+    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final AccountSession session = new AccountSession();
+    private AccountStore store;
     private EditText address;
     private EditText pinnedKey;
+    private EditText userId;
+    private EditText loginKey;
+    private List<AccountStore.Account> accounts = Collections.emptyList();
+    private List<RpcV1.MyChatInfo> chats = Collections.emptyList();
+    private AccountStore.Account active;
     private String status = "Ready";
     private boolean busy;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        store = new AccountStore(this);
         setContentView(new RenderableView(this) {
             @Override public void view() {
                 scrollView(() -> {
@@ -36,7 +49,15 @@ public final class MainActivity extends Activity {
                         size(MATCH, WRAP);
                         padding(dip(16));
                         orientation(LinearLayout.VERTICAL);
-                        textView(() -> text("LingCat · Android protocol probe"));
+                        textView(() -> text("LingCat · Accounts"));
+                        textView(() -> text(active == null ? "No active account" : "Active: " + active.userId()));
+                        for (var account : accounts) {
+                            button(() -> {
+                                text("Switch · " + account.userId() + "\n" + account.address());
+                                enabled(!busy);
+                                onClick(v -> activate(account, null));
+                            });
+                        }
                         editText(() -> {
                             size(MATCH, WRAP);
                             hint("http(s)://server[/lingcat/]");
@@ -50,14 +71,46 @@ public final class MainActivity extends Activity {
                                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                             init(() -> pinnedKey = (EditText) Anvil.currentView());
                         });
+                        editText(() -> {
+                            size(MATCH, WRAP);
+                            hint("User UUID");
+                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                            init(() -> userId = (EditText) Anvil.currentView());
+                        });
+                        editText(() -> {
+                            size(MATCH, WRAP);
+                            hint("Login Key (Base64)");
+                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                            init(() -> {
+                                loginKey = (EditText) Anvil.currentView();
+                                loginKey.setSaveEnabled(false);
+                            });
+                        });
+                        button(() -> {
+                            text("Add and sign in");
+                            enabled(!busy);
+                            onClick(v -> addAccount());
+                        });
+                        button(() -> {
+                            text("Refresh chats");
+                            enabled(!busy && active != null);
+                            onClick(v -> {
+                                if (active != null) activate(active, null);
+                            });
+                        });
+                        button(() -> {
+                            text("Forget saved account");
+                            enabled(!busy && !accounts.isEmpty());
+                            onClick(v -> chooseAccountToForget());
+                        });
                         button(() -> {
                             text("Test JNI and Protobuf Lite");
-                            enabled(!busy);
+                            enabled(!busy && active == null);
                             onClick(v -> runProbe(MainActivity::probeNative));
                         });
                         button(() -> {
                             text("Verify Noise handshake");
-                            enabled(!busy);
+                            enabled(!busy && active == null);
                             onClick(v -> {
                                 String url = address.getText().toString().trim();
                                 String key = pinnedKey.getText().toString().trim();
@@ -65,11 +118,106 @@ public final class MainActivity extends Activity {
                             });
                         });
                         textView(() -> text(status));
+                        for (var chat : chats) textView(() -> {
+                            size(MATCH, WRAP);
+                            padding(dip(8));
+                            String label = chat.hasGroup() ? chat.getGroup().getName()
+                                : chat.hasDirect() && active != null && chat.getDirect().getPeerUserId().equals(active.userId())
+                                    ? "Saved messages" : chat.hasDirect() ? "Direct · " + chat.getDirect().getPeerUserId() : "Chat";
+                            text(label + "\n" + chat.getChatId() + " · #" + chat.getLastMessageSequence());
+                        });
                     });
                 });
             }
         });
+        runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account."));
     }
+
+    private void addAccount() {
+        if (busy) return;
+        try {
+            var account = AccountStore.Account.create(address.getText().toString().trim(), userId.getText().toString().trim(),
+                pinnedKey.getText().toString().trim());
+            byte[] secret = AccountStore.decodeKey(loginKey.getText().toString());
+            loginKey.getText().clear();
+            activate(account, secret);
+        } catch (Exception ex) {
+            loginKey.getText().clear();
+            status = "Enter a valid server URL, user UUID, public key and login key.";
+        }
+    }
+
+    private void activate(AccountStore.Account account, byte[] newKey) {
+        if (busy) {
+            if (newKey != null) Arrays.fill(newKey, (byte) 0);
+            return;
+        }
+        runAccountWork(() -> {
+            byte[] secret = newKey;
+            try {
+                session.close();
+                store.verifyPin(account);
+                if (secret == null) secret = store.load(account);
+                session.connect(account, secret);
+                if (newKey != null) store.save(account, secret);
+                var saved = store.list();
+                try {
+                    var rows = session.chats();
+                    return new Screen(saved, account, rows, "Chats: " + rows.size());
+                } catch (Exception ex) {
+                    session.close();
+                    return new Screen(saved, null, Collections.emptyList(), "Could not load chats. Select the account to retry.");
+                }
+            } finally {
+                if (secret != null) Arrays.fill(secret, (byte) 0);
+            }
+        });
+    }
+
+    private void chooseAccountToForget() {
+        var choices = accounts;
+        var labels = choices.stream().map(account -> account.userId() + "\n" + account.address()).toArray(String[]::new);
+        new AlertDialog.Builder(this).setTitle("Forget saved account").setItems(labels, (dialog, index) -> {
+            if (busy || isDestroyed()) return;
+            runAccountWork(() -> {
+                session.close();
+                store.remove(choices.get(index));
+                return new Screen(store.list(), null, Collections.emptyList(), "Account removed from this device.");
+            });
+            Anvil.render();
+        }).show();
+    }
+
+    private void runAccountWork(java.util.concurrent.Callable<Screen> work) {
+        busy = true;
+        active = null;
+        chats = Collections.emptyList();
+        status = "Connecting…";
+        var previous = accounts;
+        worker.execute(() -> {
+            Screen result;
+            try { result = work.call(); }
+            catch (Exception | LinkageError ex) {
+                session.close();
+                String reason = ex instanceof java.io.IOException || ex instanceof IllegalArgumentException
+                    ? ex.getMessage() : "Could not access the account or native library.";
+                result = new Screen(previous, null, Collections.emptyList(), reason);
+            }
+            Screen ready = result;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                accounts = ready.accounts();
+                active = ready.active();
+                chats = ready.chats();
+                status = ready.status();
+                busy = false;
+                Anvil.render();
+            });
+        });
+    }
+
+    private record Screen(List<AccountStore.Account> accounts, AccountStore.Account active,
+        List<RpcV1.MyChatInfo> chats, String status) { }
 
     private static String probeNative() {
         int abi = NativeBridge.abiVersion();
@@ -127,7 +275,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        worker.shutdownNow();
+        worker.execute(session::close);
         super.onDestroy();
     }
 }

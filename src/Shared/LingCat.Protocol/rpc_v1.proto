@@ -1,0 +1,44 @@
+syntax = "proto3";
+package lingcat.v1;
+option csharp_namespace = "LingCat.Protocol.V1";
+
+message PackageRequest {
+  string request_id = 1;
+  oneof operation {
+    UserLoginRequest user_login = 2;
+    GetOrCreateDirectChatRequest get_or_create_direct_chat = 3;
+    QueryChatInfoRequest query_chat_info = 4;
+  }
+}
+
+message PackageResponse {
+  string request_id = 1;
+  oneof result {
+    UserLoginResponse user_login = 2;
+    GetOrCreateDirectChatResponse get_or_create_direct_chat = 3;
+    ErrorResponse error = 4;
+    QueryChatInfoResponse query_chat_info = 5;
+  }
+}
+
+message UserLoginRequest { string user_id = 1; bytes login_key = 2; }
+message UserLoginResponse { string user_id = 1; }
+message GetOrCreateDirectChatRequest { string peer_user_id = 1; }
+message QueryChatInfoRequest { string chat_id = 1; }
+message GetOrCreateDirectChatResponse { DirectChatInfo chat = 1; }
+message QueryChatInfoResponse { DirectChatInfo chat = 1; }
+message ErrorResponse { RpcError code = 1; }
+message DirectChatInfo {
+  string chat_id = 1;
+  string user_a_id = 2;
+  string user_b_id = 3;
+  int64 created_at_unix_ms = 4;
+}
+
+enum RpcError {
+  RPC_ERROR_UNSPECIFIED = 0;
+  RPC_ERROR_INVALID_REQUEST = 1;
+  RPC_ERROR_UNAUTHENTICATED = 2;
+  RPC_ERROR_NOT_FOUND = 3;
+  RPC_ERROR_ALREADY_AUTHENTICATED = 4;
+}

@@ -6,4 +6,11 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Noise.NET" Version="1.0.0" />
+    <PackageReference Include="libsodium" Version="1.0.22" />
+    <PackageReference Include="Google.Protobuf" Version="3.37.0" />
+    <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="all" />
+    <Protobuf Include="rpc_v1.proto" GrpcServices="None" />
+  </ItemGroup>
 </Project>

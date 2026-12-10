@@ -3,6 +3,12 @@
   <ItemGroup>
     <ProjectReference Include="..\LingCat.Core\LingCat.Core.csproj" />
     <ProjectReference Include="..\LingCat.Contracts\LingCat.Contracts.csproj" />
+    <ProjectReference Include="..\Modules\LingCat.Modules.Chat\LingCat.Modules.Chat.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" PrivateAssets="all" />
   </ItemGroup>
 
   <PropertyGroup>

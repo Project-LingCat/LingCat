@@ -1,6 +1,8 @@
 @LingCat.Server_HostAddress = http://localhost:5204
 
-GET {{LingCat.Server_HostAddress}}/weatherforecast/
-Accept: application/json
+# 加密会话使用 EncryptedHttpSession，参见 docs/transport-design.md。
+# 此请求不含握手数据，应返回 400。
+POST {{LingCat.Server_HostAddress}}/api/v1/session
+Content-Type: application/octet-stream
 
 ###

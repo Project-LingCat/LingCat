@@ -1,39 +1,46 @@
-var builder = WebApplication.CreateBuilder(args);
+using System.Security.Cryptography;
 
-// Add services to the container.
-// Learn more about configuring OpenAPI at https://aka.ms/aspnet/openapi
-builder.Services.AddOpenApi();
+using LingCat.Infrastructure.Persistence;
+using LingCat.Modules.Chat.Application;
+using LingCat.Server.Transport;
+
+using Microsoft.EntityFrameworkCore;
+
+if (args is ["generate-transport-key"])
+{
+    using var key = Noise.KeyPair.Generate();
+    Console.WriteLine($"PrivateKey: {Convert.ToBase64String(key.PrivateKey)}");
+    Console.WriteLine($"PublicKey:  {Convert.ToBase64String(key.PublicKey)}");
+    return;
+}
+
+if (args is ["generate-login-key"])
+{
+    var key = RandomNumberGenerator.GetBytes(32);
+    Console.WriteLine($"UserId:  {Guid.NewGuid():D}");
+    Console.WriteLine($"Key:     {Convert.ToBase64String(key)}");
+    Console.WriteLine($"KeyHash: {Convert.ToBase64String(SHA256.HashData(key))}");
+    CryptographicOperations.ZeroMemory(key);
+    return;
+}
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<HttpSessions>();
+builder.Services.AddHostedService(services => services.GetRequiredService<HttpSessions>());
+builder.Services.AddSingleton<ConfiguredAccounts>();
+builder.Services.AddDbContextFactory<LingCatDbContext>(options => options.UseSqlite(
+    builder.Configuration.GetConnectionString("LingCat") ?? "Data Source=lingcat.db;Foreign Keys=True"));
+builder.Services.AddSingleton<IDirectChatStore, SqliteDirectChatStore>();
 
 var app = builder.Build();
-
-// Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+app.Services.GetRequiredService<ConfiguredAccounts>();
+await using (var db = await app.Services.GetRequiredService<IDbContextFactory<LingCatDbContext>>().CreateDbContextAsync())
 {
-    app.MapOpenApi();
+    await db.Database.MigrateAsync();
 }
 
-var summaries = new[]
-{
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+app.MapEncryptedHttp();
+await app.RunAsync();
 
-app.MapGet("/weatherforecast", () =>
-{
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast");
-
-app.Run();
-
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
-{
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
-}
+public partial class Program;

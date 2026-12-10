@@ -1,0 +1,46 @@
+# LingCat v1 通信层方案
+
+当前已实现普通 HTTP/HTTPS 的握手、加密登录、创建或获取私聊和读取私聊。WebSocket、注册和凭证刷新尚未接入。
+
+## 保护范围
+
+业务数据只在客户端和 LingCat 服务进程中解密。反向代理即使终止外层 TLS，也不持有内层会话密钥。登录、刷新凭证、私聊读写、消息和业务错误都放在内层加密记录里。LingCat 服务端仍能读取这些数据；未来的聊天端到端加密另行设计。
+
+默认使用 HTTPS/WSS，同时支持普通 HTTP/WS 承载同一套内层加密协议。外层 HTTP 的路径、头、报文长度、时序和连接地址仍对中间节点可见。中间节点可以丢弃或延迟流量，但不能在不被发现的情况下更改已认证的内层记录。
+
+## 服务端入口
+
+| 入口 | 用法 |
+| --- | --- |
+| `POST /api/v1/session` | 完成内层握手，返回握手响应及供后续请求查找会话的不透明句柄。握手阶段不发送业务数据或账号凭证。 |
+| `POST /api/v1/rpc` | 普通 HTTP 或 HTTPS 二进制请求，一次提交一条加密记录并读回一条加密响应。外层不携带业务方法、用户 ID 或账号凭证。 |
+| `/ws/v1` | WS 或 WSS 二进制长连接；在同一连接上先握手，再传输同样的加密业务记录，支持主动推送。 |
+
+HTTP 请求体使用 `application/octet-stream`。外层状态码只反映 HTTP 接入或会话传输层状态；业务结果和错误码放在加密响应体中，客户端只有在验证响应后才认定业务结果有效。会话句柄仅用于路由到内层会话，不能代替认证。会话响应禁止缓存。
+
+内层使用 Protobuf `PackageRequest` / `PackageResponse`，承载 `request_id` 和类型化的请求或响应。消息类型使用 PascalCase，字段使用 snake_case。首批命令为 `UserLoginRequest`、`GetOrCreateDirectChatRequest(peer_user_id)` 和 `QueryChatInfoRequest(chat_id)`。调用者由服务端认证会话决定；自聊时 `peer_user_id` 填自己的 ID。计划由 HTTP 与 WebSocket 共用业务处理器。
+
+## 握手与服务端身份
+
+HTTP 首版使用 Noise.NET 的 `Noise_NK_25519_ChaChaPoly_SHA256`（底层依赖 libsodium）：客户端预先信任服务端静态公钥，服务端通过握手证明持有私钥。协议版本及用途通过握手上下文 `LingCat/http-rpc/v1` 绑定，握手错误或记录验证失败不会降级为明文业务请求。握手的第二条消息携带加密的 32 字节会话句柄；客户端以十六进制在后续请求的 `LingCat-Session` 头发送它。
+
+首次部署时，由管理员通过可信渠道提供服务端公钥或指纹，例如随客户端配置分发，或通过独立渠道核对。不能在未经验证的普通 HTTP 首连中自动信任服务端报出的公钥；如果中间人能同时换掉公钥，内层加密就无法证明连接的是真正的服务器。换钥也需要可信的分发路径。浏览器客户端本身必须来自可信来源；从普通 HTTP 下载的页面脚本可以被中途替换，即使脚本原本实现了加密。
+
+## HTTP 会话与重试
+
+HTTP 与 WebSocket 分别建立独立内层会话，不共享密钥或收发序号。v1 的 HTTP 会话同时最多一个在途 RPC，由客户端串行发送，服务端保证同一会话的状态不会被并发推进。会话设置过期时间和数量上限，握手与记录均设置大小和超时限制。
+
+超时或记录状态不同步时，客户端废弃会话并重新握手，不原样重发旧密文。若业务操作结果未知，只能在新会话中重试天然幂等的操作，或使用服务端持久化的业务幂等键。`request_id` 用于关联请求和响应，本身不保证重试幂等。纯 HTTP 客户端可通过加密 RPC 按游标轮询同步；需要主动推送时使用 WebSocket。
+
+## 本地联调
+
+先在可信环境执行：
+
+```sh
+dotnet run --project src/Server/LingCat.Server -- generate-transport-key
+dotnet run --project src/Server/LingCat.Server -- generate-login-key
+```
+
+将 `PrivateKey` 放入服务端配置 `Transport:PrivateKey`，将 `KeyHash` 放入 `Transport:Accounts:<UserId>`。例如可通过 `Transport__PrivateKey` 和 `Transport__Accounts__<UserId>` 环境变量注入；不要将私钥或登录 `Key` 提交到仓库。客户端经可信渠道取得 `PublicKey`、自己的 `UserId` 和 `Key`。联调账号使用命令生成的随机密钥，不使用人选密码；重新握手后需要重新登录。默认数据库为 `lingcat.db`，可通过 `ConnectionStrings:LingCat` 修改。
+
+使用 `HttpClient`（建议关闭自动重定向），将 `BaseAddress` 指向服务根地址，例如 `http://localhost:5204/`。用 `EncryptedHttpSession.ConnectAsync` 传入 Base64 解码的服务端公钥，随后用 `SendAsync` 发送 `PackageRequest`；登录时把 Base64 解码的 `Key` 写入 `UserLoginRequest.login_key`。端到端调用示例见 [EncryptedHttpTests.cs](../tests/LingCat.IntegrationTests/EncryptedHttpTests.cs)。

@@ -6,6 +6,10 @@
 # dotenv files
 .env
 
+# Local LingCat SQLite database and sidecar files
+lingcat.db
+lingcat.db-*
+
 # User-specific files
 *.rsuser
 *.suo

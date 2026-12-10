@@ -14,6 +14,7 @@
   <Folder Name="/src/Server/Modules/">
     <Project Path="src/Server/Modules/LingCat.Modules.Calls/LingCat.Modules.Calls.csproj" />
     <Project Path="src/Server/Modules/LingCat.Modules.Chat/LingCat.Modules.Chat.csproj" />
+    <Project Path="src/Server/Modules/LingCat.Modules.Encryption/LingCat.Modules.Encryption.csproj" />
     <Project Path="src/Server/Modules/LingCat.Modules.Groups/LingCat.Modules.Groups.csproj" />
     <Project Path="src/Server/Modules/LingCat.Modules.Media/LingCat.Modules.Media.csproj" />
     <Project Path="src/Server/Modules/LingCat.Modules.Messaging/LingCat.Modules.Messaging.csproj" />

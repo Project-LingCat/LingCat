@@ -46,6 +46,7 @@ message SendChatMessageRequest {
   string chat_id = 1;
   string client_message_id = 2;
   string text = 3;
+  repeated MessageEntity entities = 4;
 }
 
 message SendChatMessageResponse { ChatMessageInfo message = 1; }
@@ -70,6 +71,37 @@ message ChatMessageInfo {
   int64 sequence = 5;
   string text = 6;
   int64 created_at_unix_ms = 7;
+  repeated MessageEntity entities = 8;
+}
+
+message MessageEntity {
+  MessageEntityType type = 1;
+  // Offsets and lengths are in UTF-16 code units of the final text.
+  uint32 offset = 2;
+  uint32 length = 3;
+  oneof payload {
+    string target = 4;
+    InlineAttachment attachment = 5;
+  }
+}
+
+message InlineAttachment {
+  string resource_id = 1;
+  string name = 2;
+}
+
+enum MessageEntityType {
+  MESSAGE_ENTITY_TYPE_UNSPECIFIED = 0;
+  MESSAGE_ENTITY_TYPE_BOLD = 1;
+  MESSAGE_ENTITY_TYPE_ITALIC = 2;
+  MESSAGE_ENTITY_TYPE_CODE = 3;
+  MESSAGE_ENTITY_TYPE_STRIKETHROUGH = 4;
+  MESSAGE_ENTITY_TYPE_SPOILER = 5;
+  MESSAGE_ENTITY_TYPE_LINK = 6;
+  MESSAGE_ENTITY_TYPE_ATTACHMENT = 7;
+  MESSAGE_ENTITY_TYPE_USER_MENTION = 8;
+  MESSAGE_ENTITY_TYPE_CHAT_MENTION = 9;
+  MESSAGE_ENTITY_TYPE_REPLY = 10;
 }
 
 enum RpcError {

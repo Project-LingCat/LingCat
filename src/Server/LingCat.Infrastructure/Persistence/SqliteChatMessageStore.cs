@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using LingCat.Modules.Chat.Domain.Entities;
 using LingCat.Modules.Messaging.Application;
 using LingCat.Modules.Messaging.Domain;
@@ -11,7 +13,7 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
     : IChatMessageStore
 {
     public async Task<SendMessageResult> SendAsync(Guid chatId, Guid senderId, Guid clientMessageId, string text,
-        CancellationToken cancellationToken)
+        ImmutableArray<MessageEntity> entities, CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         var connection = (SqliteConnection)db.Database.GetDbConnection();
@@ -30,7 +32,7 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
             && message.SenderId == senderId && message.ClientMessageId == clientMessageId, cancellationToken);
         if (existing is not null)
         {
-            return string.Equals(existing.Text, text, StringComparison.Ordinal)
+            return string.Equals(existing.Text, text, StringComparison.Ordinal) && existing.Entities.SequenceEqual(entities)
                 ? new(SendMessageStatus.Success, existing)
                 : new(SendMessageStatus.Conflict);
         }
@@ -38,7 +40,7 @@ public sealed class SqliteChatMessageStore(IDbContextFactory<LingCatDbContext> c
         var now = clock.GetUtcNow();
         var id = Guid.NewGuid();
         var sequence = direct.Chat.RecordMessage(id, now);
-        var message = Message.Create(id, chatId, senderId, clientMessageId, sequence, text, now);
+        var message = Message.Create(id, chatId, senderId, clientMessageId, sequence, text, entities, now);
         db.Messages.Add(message);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

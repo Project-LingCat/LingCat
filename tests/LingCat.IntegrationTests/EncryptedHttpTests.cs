@@ -164,6 +164,86 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         Assert.Equal(new long[] { 1, 2, 3 }, page.Messages.Select(message => message.Sequence));
     }
 
+    [Fact]
+    public async Task Rich_text_preserves_inline_attachment_order_and_participates_in_retry_identity()
+    {
+        using var http = CreateClient();
+        using var session = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var chatId = await OpenSelfChatAsync(session);
+        const string text = "🐱粗体[附件]中间[附件]链接";
+        var firstFile = new MessageEntity
+        {
+            Type = MessageEntityType.Attachment, Offset = 4, Length = 4,
+            Attachment = new InlineAttachment { ResourceId = Guid.NewGuid().ToString("D"), Name = "图.png" }
+        };
+        var secondFile = firstFile.Clone();
+        secondFile.Offset = 10;
+        secondFile.Attachment.ResourceId = Guid.NewGuid().ToString("D");
+        secondFile.Attachment.Name = "文档.pdf";
+        var bold = new MessageEntity { Type = MessageEntityType.Bold, Offset = 2, Length = 2 };
+        var link = new MessageEntity { Type = MessageEntityType.Link, Offset = 14, Length = 2, Target = "https://example.org/" };
+        var request = new PackageRequest
+        {
+            SendChatMessage = new SendChatMessageRequest { ChatId = chatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = text }
+        };
+        request.SendChatMessage.Entities.AddRange([secondFile, bold, link, firstFile]);
+        var saved = (await session.SendAsync(request)).SendChatMessage.Message;
+        Assert.Equal(text, saved.Text);
+        Assert.Equal(new[] { bold, firstFile, secondFile, link }, saved.Entities.ToArray());
+
+        var retry = request.Clone();
+        retry.SendChatMessage.Entities.Clear();
+        retry.SendChatMessage.Entities.AddRange([bold, firstFile, secondFile, link]);
+        Assert.Equal(saved, (await session.SendAsync(retry)).SendChatMessage.Message);
+        retry.SendChatMessage.Entities[1].Attachment.Name = "其他.png";
+        Assert.Equal(RpcError.Conflict, (await session.SendAsync(retry)).Error.Code);
+
+        var malformed = request.Clone();
+        malformed.SendChatMessage.Entities[1].Offset = 1; // Split the emoji surrogate pair.
+        Assert.Equal(RpcError.InvalidRequest, (await session.SendAsync(malformed)).Error.Code);
+        malformed = request.Clone();
+        malformed.SendChatMessage.Entities[2].Target = "javascript:alert(1)";
+        Assert.Equal(RpcError.InvalidRequest, (await session.SendAsync(malformed)).Error.Code);
+        malformed = request.Clone();
+        malformed.SendChatMessage.Entities[0].Offset = 9;
+        Assert.Equal(RpcError.InvalidRequest, (await session.SendAsync(malformed)).Error.Code);
+
+        var page = (await session.SendAsync(new PackageRequest
+        {
+            GetChatMessages = new GetChatMessagesRequest { ChatId = chatId }
+        })).GetChatMessages;
+        Assert.Equal(saved, Assert.Single(page.Messages));
+    }
+
+    [Fact]
+    public async Task Rich_history_page_respects_record_limit_without_skipping_messages()
+    {
+        using var http = CreateClient();
+        using var session = await EncryptedHttpSession.ConnectAsync(http, _serverKey.PublicKey);
+        var chatId = await OpenSelfChatAsync(session);
+        for (int i = 0; i < 8; i++)
+        {
+            var send = new SendChatMessageRequest
+            {
+                ChatId = chatId, ClientMessageId = Guid.NewGuid().ToString("D"), Text = new string('x', 1536)
+            };
+            send.Entities.Add(new MessageEntity
+            {
+                Type = MessageEntityType.Link, Length = 1, Target = "https://example.org/" + new string('a', 900)
+            });
+            Assert.NotNull((await session.SendAsync(new PackageRequest { SendChatMessage = send })).SendChatMessage);
+        }
+
+        var read = new PackageRequest { GetChatMessages = new GetChatMessagesRequest { ChatId = chatId } };
+        var firstPage = (await session.SendAsync(read)).GetChatMessages;
+        Assert.True(firstPage.HasMore);
+        Assert.InRange(firstPage.Messages.Count, 1, 7);
+        read.GetChatMessages.AfterSequence = firstPage.NextAfterSequence;
+        var secondPage = (await session.SendAsync(read)).GetChatMessages;
+        Assert.False(secondPage.HasMore);
+        Assert.Equal(Enumerable.Range(1, 8).Select(i => (long)i), firstPage.Messages.Concat(secondPage.Messages).Select(m => m.Sequence));
+    }
+
     private async Task<string> OpenSelfChatAsync(EncryptedHttpSession session)
     {
         await session.SendAsync(Login(_user, _loginKey));

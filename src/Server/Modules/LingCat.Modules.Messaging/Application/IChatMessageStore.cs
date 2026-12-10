@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using LingCat.Modules.Messaging.Domain;
 
 namespace LingCat.Modules.Messaging.Application;
@@ -13,7 +15,7 @@ public interface IChatMessageStore
     const int MaxPageSize = 8;
 
     Task<SendMessageResult> SendAsync(Guid chatId, Guid senderId, Guid clientMessageId, string text,
-        CancellationToken cancellationToken);
+        ImmutableArray<MessageEntity> entities, CancellationToken cancellationToken);
 
     Task<ChatMessagePage?> ReadAsync(Guid chatId, Guid callerId, long afterSequence, int limit,
         CancellationToken cancellationToken);

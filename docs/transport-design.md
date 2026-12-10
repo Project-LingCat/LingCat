@@ -39,6 +39,12 @@ HTTP 与 WebSocket 分别建立独立内层会话，不共享密钥或收发序�
 - `SendChatMessageRequest` 包含 `chat_id`、`client_message_id`（非空 UUID）和 `text`（非空白，UTF-8 最多 1536 字节）。发送者从会话身份取得。请求结果未知时用原 `client_message_id` 和相同正文重试；同一会话、同一发送者、同一 ID 搭配不同正文会收到 `Conflict`。
 - `GetChatMessagesRequest` 按会话内序号正序返回 `sequence > after_sequence` 的消息。首拉传 `0`，后续带上处理完的 `next_after_sequence`。`limit` 省略或为 `0` 时读 8 条，也可显式指定 1–8 条；`has_more` 为真时可以继续拉取。重连并登录后使用原游标。空页保留原游标。
 
+### 富文本与内联附件
+
+- 客户端编辑器把输入转换成 `text` 和 `entities`，服务端不解析 Markdown。实体使用最终正文的 UTF-16 `offset` / `length`（与 v0.1 的 JavaScript 字符串索引一致）；范围不重叠，也不能切开代理对。服务端按位置保存并返回实体。每条最多 32 个实体，附加元数据合计最多 2048 字节。
+- 支持粗体、斜体、代码、删除线、剧透、HTTP(S) 链接，以及用户、会话和回复的 UUID 引用。附件占据正文中的 `[附件]`，可以放在开头、中间或结尾，也可以连续放多个。`InlineAttachment` 只保存资源 UUID 和展示名（最多 128 UTF-8 字节）；文件上传、资源存在性和下载授权由后续 Media 接入负责。
+- 重试不仅需要相同正文，还需要相同实体内容；实体提交顺序不同不影响去重。富文本历史响应可能在达到 `limit` 前装满加密记录，此时 `has_more` 为真，继续使用返回的 `next_after_sequence`。
+
 ### 配置
 
 先在可信环境执行：

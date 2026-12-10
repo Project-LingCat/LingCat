@@ -9,6 +9,8 @@ using LingCat.Modules.Messaging.Domain;
 using LingCat.Protocol;
 using LingCat.Protocol.V1;
 
+using DomainEntity = LingCat.Modules.Messaging.Domain.MessageEntity;
+
 namespace LingCat.Server.Transport;
 
 internal static class EncryptedHttpEndpoints
@@ -118,9 +120,11 @@ internal static class EncryptedHttpEndpoints
         if (request.SendChatMessage is { } send)
         {
             if (!TryId(send.ChatId, out var target) || !TryId(send.ClientMessageId, out var clientId)
-                || !Message.IsValidText(send.Text)) return Fail(RpcError.InvalidRequest);
+                || send.Entities.Count > DomainEntity.MaxCount
+                || !DomainEntity.TryNormalize(send.Text, send.Entities.Select(ToDomainEntity).ToArray(), out var entities))
+                return Fail(RpcError.InvalidRequest);
 
-            var result = await messages.SendAsync(target, caller, clientId, send.Text, cancellationToken);
+            var result = await messages.SendAsync(target, caller, clientId, send.Text, entities, cancellationToken);
             if (result.Status == SendMessageStatus.NotFound) return Fail(RpcError.NotFound);
             if (result.Status == SendMessageStatus.Conflict) return Fail(RpcError.Conflict);
             response.SendChatMessage = new SendChatMessageResponse { Message = ToMessageInfo(result.Message!) };
@@ -140,6 +144,14 @@ internal static class EncryptedHttpEndpoints
                 NextAfterSequence = page.NextAfterSequence, HasMore = page.HasMore
             };
             response.GetChatMessages.Messages.AddRange(page.Messages.Select(ToMessageInfo));
+            // Rich metadata can fill the transport record before the requested count is reached.
+            var result = response.GetChatMessages;
+            while (result.Messages.Count > 1 && response.CalculateSize() > HttpNoiseProtocol.MaxRecordSize - HttpNoiseProtocol.TagSize)
+            {
+                result.Messages.RemoveAt(result.Messages.Count - 1);
+                result.NextAfterSequence = result.Messages[^1].Sequence;
+                result.HasMore = true;
+            }
             return response;
         }
 
@@ -179,12 +191,41 @@ internal static class EncryptedHttpEndpoints
 
     private static bool TryId(string text, out Guid id) => Guid.TryParseExact(text, "D", out id) && id != Guid.Empty;
 
-    private static ChatMessageInfo ToMessageInfo(Message message) => new()
+    private static DomainEntity ToDomainEntity(Protocol.V1.MessageEntity entity)
     {
-        MessageId = message.Id.ToString("D"), ChatId = message.ChatId.ToString("D"), SenderId = message.SenderId.ToString("D"),
-        ClientMessageId = message.ClientMessageId.ToString("D"), Sequence = message.Sequence, Text = message.Text,
-        CreatedAtUnixMs = message.CreatedAt.ToUnixTimeMilliseconds()
-    };
+        var kind = (MessageEntityKind)(int)entity.Type;
+        var target = entity.PayloadCase == Protocol.V1.MessageEntity.PayloadOneofCase.Target ? entity.Target : null;
+        LingCat.Modules.Messaging.Domain.InlineAttachment? attachment = null;
+        if (entity.Attachment is { } file)
+        {
+            TryId(file.ResourceId, out var id);
+            attachment = new(id, file.Name);
+        }
+
+        return new(kind, unchecked((int)entity.Offset), unchecked((int)entity.Length), target, attachment);
+    }
+
+    private static ChatMessageInfo ToMessageInfo(Message message)
+    {
+        var info = new ChatMessageInfo
+        {
+            MessageId = message.Id.ToString("D"), ChatId = message.ChatId.ToString("D"), SenderId = message.SenderId.ToString("D"),
+            ClientMessageId = message.ClientMessageId.ToString("D"), Sequence = message.Sequence, Text = message.Text,
+            CreatedAtUnixMs = message.CreatedAt.ToUnixTimeMilliseconds()
+        };
+        foreach (var entity in message.Entities)
+        {
+            var wire = new Protocol.V1.MessageEntity
+            {
+                Type = (MessageEntityType)(int)entity.Kind, Offset = (uint)entity.Offset, Length = (uint)entity.Length
+            };
+            if (entity.Target is { } target) wire.Target = target;
+            if (entity.Attachment is { } file)
+                wire.Attachment = new Protocol.V1.InlineAttachment { ResourceId = file.ResourceId.ToString("D"), Name = file.Name };
+            info.Entities.Add(wire);
+        }
+        return info;
+    }
 
     private static void LogFailure(HttpContext context, Exception exception) => context.RequestServices
         .GetRequiredService<ILoggerFactory>().CreateLogger("LingCat.Server.Transport")

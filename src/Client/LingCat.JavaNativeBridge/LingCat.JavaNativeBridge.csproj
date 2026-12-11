@@ -3,7 +3,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NativeLib>Shared</NativeLib>
     <AssemblyName>lingcat_native</AssemblyName>
-    <RootNamespace>LingCat.AndroidNativeBridge</RootNamespace>
+    <RootNamespace>LingCat.JavaNativeBridge</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../Shared/LingCat.Protocol/LingCat.Protocol.csproj" />

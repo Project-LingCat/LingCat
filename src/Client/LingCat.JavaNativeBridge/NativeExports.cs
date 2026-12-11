@@ -9,7 +9,7 @@ using Google.Protobuf;
 using LingCat.Protocol;
 using LingCat.Protocol.V1;
 
-namespace LingCat.AndroidNativeBridge;
+namespace LingCat.JavaNativeBridge;
 
 public static class NativeExports
 {

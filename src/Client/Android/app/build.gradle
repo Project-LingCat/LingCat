@@ -21,6 +21,11 @@ android {
 }
 
 def nativePublishDir = providers.gradleProperty('lingcatNativeDir')
+def protocolAar = providers.gradleProperty('lingcatProtocolAar')
+
+if (protocolAar.isPresent() && nativePublishDir.isPresent()) {
+    throw new GradleException('Use either lingcatProtocolAar or lingcatNativeDir, not both')
+}
 
 if (nativePublishDir.isPresent()) {
     def nativeDir = rootProject.file(nativePublishDir.get())
@@ -50,6 +55,13 @@ if (nativePublishDir.isPresent()) {
 
 dependencies {
     implementation 'co.trikita:anvil-sdk15:0.5.0'
-    implementation 'io.github.moonleeeaf:lingcat-client-protocol:0.1.0-prototype'
+    if (protocolAar.isPresent()) {
+        def aar = rootProject.file(protocolAar.get())
+        if (!aar.isFile()) throw new GradleException("LingCat protocol AAR not found: ${aar}")
+        implementation files(aar)
+        implementation 'com.google.protobuf:protobuf-javalite:4.37.0'
+    } else {
+        implementation 'io.github.moonleeeaf:lingcat-client-protocol:0.1.0-prototype'
+    }
     testImplementation 'junit:junit:4.13.2'
 }

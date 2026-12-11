@@ -1,0 +1,3 @@
+# These names are resolved by JNI at runtime.
+-keep class lingcat.LingCatNativeBridge { native <methods>; }
+-keep class net.dot.android.crypto.** { *; }

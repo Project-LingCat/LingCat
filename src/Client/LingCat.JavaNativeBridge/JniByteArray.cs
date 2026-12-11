@@ -1,4 +1,4 @@
-namespace LingCat.AndroidNativeBridge;
+namespace LingCat.JavaNativeBridge;
 
 internal static unsafe class JniByteArray
 {

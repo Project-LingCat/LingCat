@@ -1,13 +1,17 @@
 # Android 协议原型
 
-Android 应用在 `src/Client/Android`，通过 Gradle `includeBuild` 引用独立的 `LingCat.ClientProtocol.Java`。Java 库从共享的 `rpc_v1.proto` 运行 `protoc --java_out=lite`，生成文件留在 `build/`。可独立运行 `gradle -p src/Client/LingCat.ClientProtocol.Java test jar`。JAR 不包含 `.so`；需要运行 JNI 时，由应用打包与目标平台匹配的原生依赖。原型界面使用 Anvil，`LingCat.AndroidNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数。
+Android 应用在 `src/Client/Android`，通过 Gradle `includeBuild` 引用独立的 `LingCat.ClientProtocol.Java`。Java 库从共享的 `rpc_v1.proto` 运行 `protoc --java_out=lite`，生成文件留在 `build/`。可独立运行 `gradle -p src/Client/LingCat.ClientProtocol.Java test jar`。JAR 不包含 `.so`；需要运行 JNI 时，由应用打包与目标平台匹配的原生依赖。原型界面使用 Anvil，`LingCat.JavaNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数。
 
 ## 构建和运行
+
+从仓库根目录运行 `./src/Client/Android/build.sh`，一次完成 NativeAOT、AAR 和调试 APK 构建。只需要 AAR 时加 `--aar-only`。脚本从 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`）查找 SDK，默认使用其中的 NDK r26d。可用 `NDK` 指定 LLVM 工具链目录，用 `GRADLE` 指定 Gradle 可执行文件。脚本会打印 AAR 和 APK 的路径。
+
+### 手动构建
 
 从仓库根目录执行。需要 JDK 17（JDK 21 配合 Gradle 8.4 也已验证）、Gradle 8.4、`protoc`、Android SDK 34、Linux x64 的 Android NDK r26d，以及仓库指定的 .NET SDK。`ANDROID_HOME` 指向本机 Android SDK，`NDK` 指向 r26d 的 `toolchains/llvm/prebuilt/linux-x86_64`。
 
 ```sh
-dotnet publish src/Client/LingCat.AndroidNativeBridge -c Release -r android-arm64 \
+dotnet publish src/Client/LingCat.JavaNativeBridge -c Release -r android-arm64 \
   -p:PublishAot=true -p:PublishAotUsingRuntimePack=true \
   -p:CppCompilerAndLinker="$NDK/bin/clang" -p:ObjCopyName="$NDK/bin/llvm-objcopy" \
   -o "$PWD/artifacts/android-arm64"
@@ -22,6 +26,26 @@ adb install -r src/Client/Android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，并放入 Android 版 `libsodium.so` 与匹配的运行时辅助 JAR。C# 的 `JNI_OnLoad` 将 JVM 交给 .NET Android 加密库初始化。NDK r20b 可以链接，但真机加载时缺少 ARM64 原子操作符号，因此使用 r26d。更换 linker 后，先清理对应 RID 的旧产物再发布。
+
+### 交付预编译 AAR
+
+发布方在生成原生库后运行下列命令（变量同上），即可把 Java 协议库、两份 Android ARM64 `.so` 和匹配的加密辅助 JAR 合成一个 AAR：
+
+```sh
+gradle -p src/Client/Android assembleLingCatProtocolAar \
+  -PlingcatNativeDir="$PWD/artifacts/android-arm64" \
+  -PlingcatAndroidSodium="$NUGET_PACKAGES/libsodium/1.0.22/runtimes/android-arm64/native/libsodium.so" \
+  -PlingcatAndroidCryptoJar="$RUNTIME/libSystem.Security.Cryptography.Native.Android.jar"
+```
+
+产物为 `src/Client/Android/build/outputs/aar/lingcat-client-protocol-android-arm64.aar`。应用开发者可以直接引用它，无需重新编译原生库。以本仓库原型为例：
+
+```sh
+gradle -p src/Client/Android :app:assembleDebug \
+  -PlingcatProtocolAar="$PWD/src/Client/Android/build/outputs/aar/lingcat-client-protocol-android-arm64.aar"
+```
+
+其他 Android 应用可通过 `implementation files('libs/lingcat-client-protocol-android-arm64.aar')` 引用，并显式声明 `implementation 'com.google.protobuf:protobuf-javalite:4.37.0'`，因为本地 AAR 文件不携带依赖元数据。普通 JVM 可直接使用 Java JAR 的消息类；若要调用 JNI 连接功能，需提供为该 JVM 所在系统和架构构建的 NativeAOT 库及 libsodium，Android AAR 的原生库不适用于桌面 JVM。
 
 打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 5 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
 

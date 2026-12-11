@@ -6,6 +6,8 @@ final class LingCatNativeBridge {
 
     private LingCatNativeBridge() { }
 
+    static native byte[] discoverServer(byte[] address);
+
     static final int EVENT_MESSAGE = 1;
     static final int EVENT_PEER_CLOSED = 2;
     static final int EVENT_TRANSPORT_ERROR = 3;

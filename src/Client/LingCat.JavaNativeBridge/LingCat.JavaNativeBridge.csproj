@@ -8,11 +8,20 @@
   <ItemGroup>
     <ProjectReference Include="../../Shared/LingCat.Protocol/LingCat.Protocol.csproj" />
   </ItemGroup>
-  <PropertyGroup Condition="'$(RuntimeIdentifier)' == 'android-arm64'">
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('android-'))">
     <DefineConstants>$(DefineConstants);LINGCAT_ANDROID</DefineConstants>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
-  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'android-arm64'">
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('android-'))">
     <DirectPInvoke Include="System.Security.Cryptography.Native.Android!AndroidCryptoNative_InitLibraryOnLoad" />
   </ItemGroup>
+  <!-- .NET 10 ships this pack but does not list it in the SDK's NativeAOT RID map. -->
+  <Target Name="EnableAndroidArmNativeAotPack" BeforeTargets="ProcessFrameworkReferences"
+          Condition="'$(RuntimeIdentifier)' == 'android-arm' and '$(PublishAot)' == 'true'">
+    <ItemGroup>
+      <KnownRuntimePack Update="Microsoft.NETCore.App" Condition="'%(KnownRuntimePack.RuntimePackLabels)' == 'NativeAOT' and '%(KnownRuntimePack.TargetFramework)' == 'net10.0'">
+        <RuntimePackRuntimeIdentifiers>%(KnownRuntimePack.RuntimePackRuntimeIdentifiers);android-arm</RuntimePackRuntimeIdentifiers>
+      </KnownRuntimePack>
+    </ItemGroup>
+  </Target>
 </Project>

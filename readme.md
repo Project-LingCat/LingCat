@@ -29,7 +29,7 @@ LingCat
 │   │   ├── LingCat.ClientProtocol (C# 客户端业务 API)
 │   │   ├── LingCat.ClientProtocol.Java (Java 客户端协议与业务 API)
 │   │   ├── LingCat.JavaNativeBridge (JNI 桥接)
-│   │   └── Android (Android 原型)
+│   │   └── LingCat.Client.Android (Android 客户端)
 │   ├── Plugin
 │   │   ├── LingCat.Plugin.Abstractions (服务端插件抽象层)
 │   │   ├── LingCat.Plugin.Host (服务端插件宿主)

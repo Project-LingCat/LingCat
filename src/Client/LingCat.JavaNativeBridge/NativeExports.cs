@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 using Google.Protobuf;
 
@@ -34,7 +35,29 @@ public static class NativeExports
 #endif
 
     [UnmanagedCallersOnly(EntryPoint = Jni + "abiVersion")]
-    public static int AbiVersion(nint env, nint type) => 5;
+    public static int AbiVersion(nint env, nint type) => 6;
+
+    [UnmanagedCallersOnly(EntryPoint = Jni + "discoverServer")]
+    public static nint DiscoverServer(nint env, nint type, nint address)
+    {
+        try
+        {
+            var bytes = JniByteArray.Read(env, address, 2048);
+            if (bytes is null || !Uri.TryCreate(Encoding.UTF8.GetString(bytes), UriKind.Absolute, out var uri)) return 0;
+            var identity = ServerDiscovery.DiscoverAsync(Http, uri).GetAwaiter().GetResult();
+            using var output = new MemoryStream();
+            using (var json = new Utf8JsonWriter(output))
+            {
+                json.WriteStartObject();
+                json.WriteString("address", identity.BaseAddress.AbsoluteUri);
+                json.WriteString("publicKey", identity.PublicKey);
+                json.WriteString("fingerprint", identity.Fingerprint);
+                json.WriteEndObject();
+            }
+            return JniByteArray.Write(env, output.ToArray());
+        }
+        catch (Exception) { return 0; }
+    }
 
     [UnmanagedCallersOnly(EntryPoint = Jni + "probe")]
     public static int Probe(nint env, nint type, nint input)

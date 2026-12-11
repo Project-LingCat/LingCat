@@ -46,16 +46,31 @@ public final class LingCatClientManager implements AutoCloseable {
         connectHttp(account, loginKey);
     }
 
+    public static String discoverServer(String address) throws IOException {
+        byte[] result = LingCatNativeBridge.discoverServer(address.getBytes(StandardCharsets.UTF_8));
+        if (result == null) throw new IOException("Could not discover LingCat at this address.");
+        return new String(result, StandardCharsets.UTF_8);
+    }
+
+    public void openVerifiedHttpSession(Account account) throws IOException {
+        close();
+        openHttp(account);
+    }
+
     private void connectHttp(Account account, byte[] loginKey) throws Exception {
-        handle = LingCatNativeBridge.openHttpSession(account.address().getBytes(StandardCharsets.UTF_8),
-            account.publicKey());
-        if (handle <= 0) throw new IOException("Could not verify the server or open the encrypted session (" + handle + ").");
+        openHttp(account);
         try {
             UserApi.login(this, account.userId(), loginKey);
         } catch (Exception ex) {
             closeHttp();
             throw ex;
         }
+    }
+
+    private void openHttp(Account account) throws IOException {
+        handle = LingCatNativeBridge.openHttpSession(account.address().getBytes(StandardCharsets.UTF_8),
+            account.publicKey());
+        if (handle <= 0) throw new IOException("Could not verify the server or open the encrypted session (" + handle + ").");
     }
 
     // Only API methods with no side effects should opt into replay after reconnecting.

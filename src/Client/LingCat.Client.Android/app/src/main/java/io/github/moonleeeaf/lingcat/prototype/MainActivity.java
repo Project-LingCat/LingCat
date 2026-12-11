@@ -3,11 +3,13 @@ package io.github.moonleeeaf.lingcat.prototype;
 import android.app.Activity;
 import android.os.Bundle;
 import android.text.InputType;
-import android.util.Base64;
 import android.util.Log;
-import android.app.AlertDialog;
 import android.widget.LinearLayout;
 import android.widget.EditText;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.textfield.TextInputEditText;
+import com.google.android.material.textfield.TextInputLayout;
+import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -21,6 +23,7 @@ import java.util.function.Supplier;
 
 import lingcat.ChatApi;
 import lingcat.LingCatClientManager;
+import lingcat.UserApi;
 import lingcat.v1.RpcV1;
 import trikita.anvil.Anvil;
 import trikita.anvil.RenderableView;
@@ -35,10 +38,6 @@ public final class MainActivity extends Activity {
     private boolean refreshingChats;
     private boolean refreshAgain;
     private AccountStore store;
-    private EditText address;
-    private EditText pinnedKey;
-    private EditText userId;
-    private EditText loginKey;
     private List<AccountStore.Account> accounts = Collections.emptyList();
     private List<RpcV1.MyChatInfo> chats = Collections.emptyList();
     private AccountStore.Account active;
@@ -92,36 +91,8 @@ public final class MainActivity extends Activity {
                                 onClick(v -> activate(account, null));
                             });
                         }
-                        editText(() -> {
-                            size(MATCH, WRAP);
-                            hint("http(s)://server[/lingcat/]");
-                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-                            init(() -> address = (EditText) Anvil.currentView());
-                        });
-                        editText(() -> {
-                            size(MATCH, WRAP);
-                            hint("Trusted Noise public key (Base64)");
-                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-                            init(() -> pinnedKey = (EditText) Anvil.currentView());
-                        });
-                        editText(() -> {
-                            size(MATCH, WRAP);
-                            hint("User UUID");
-                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-                            init(() -> userId = (EditText) Anvil.currentView());
-                        });
-                        editText(() -> {
-                            size(MATCH, WRAP);
-                            hint("Login Key (Base64)");
-                            inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-                            init(() -> {
-                                loginKey = (EditText) Anvil.currentView();
-                                loginKey.setSaveEnabled(false);
-                            });
-                        });
                         button(() -> {
-                            text("Add and sign in");
+                            text("Add server and sign in");
                             enabled(!busy);
                             onClick(v -> addAccount());
                         });
@@ -141,15 +112,6 @@ public final class MainActivity extends Activity {
                             text("Test JNI and Protobuf Lite");
                             enabled(!busy && active == null);
                             onClick(v -> runProbe(MainActivity::probeNative));
-                        });
-                        button(() -> {
-                            text("Verify Noise handshake");
-                            enabled(!busy && active == null);
-                            onClick(v -> {
-                                String url = address.getText().toString().trim();
-                                String key = pinnedKey.getText().toString().trim();
-                                runProbe(() -> checkServer(url, key));
-                            });
                         });
                         textView(() -> text(status));
                         for (var chat : chats) button(() -> {
@@ -328,18 +290,92 @@ public final class MainActivity extends Activity {
         page.input.getText().clear();
     }
 
+    private LinearLayout dialogFields() {
+        var fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        int inset = Math.round(24 * getResources().getDisplayMetrics().density);
+        fields.setPadding(inset, inset / 2, inset, 0);
+        return fields;
+    }
+
+    private EditText addField(LinearLayout fields, String label, int inputType) {
+        var wrapper = new TextInputLayout(this);
+        wrapper.setHint(label);
+        var field = new TextInputEditText(wrapper.getContext());
+        field.setSingleLine(true);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | inputType);
+        field.setSaveEnabled(false);
+        wrapper.addView(field, new LinearLayout.LayoutParams(MATCH, WRAP));
+        fields.addView(wrapper, new LinearLayout.LayoutParams(MATCH, WRAP));
+        return field;
+    }
+
+    private record Candidate(String address, String deployment, String publicKey, String fingerprint) { }
+
     private void addAccount() {
         if (busy) return;
-        try {
-            var account = AccountStore.Account.create(address.getText().toString().trim(), userId.getText().toString().trim(),
-                pinnedKey.getText().toString().trim());
-            byte[] secret = AccountStore.decodeKey(loginKey.getText().toString());
-            loginKey.getText().clear();
-            activate(account, secret);
-        } catch (Exception ex) {
-            loginKey.getText().clear();
-            status = "Enter a valid server URL, user UUID, public key and login key.";
-        }
+        var fields = dialogFields();
+        var address = addField(fields, "http(s)://server[/lingcat/]", InputType.TYPE_TEXT_VARIATION_URI);
+        new MaterialAlertDialogBuilder(this).setTitle("Add server").setView(fields)
+            .setNegativeButton("Cancel", null).setPositiveButton("Discover", (dialog, button) -> {
+                String input = address.getText().toString().trim();
+                busy = true;
+                status = "Discovering server…";
+                Anvil.render();
+                worker.execute(() -> {
+                    try {
+                        String url = AccountStore.normalizeAddress(input);
+                        var result = new JSONObject(LingCatClientManager.discoverServer(url));
+                        String deployment = AccountStore.normalizeAddress(result.getString("address"));
+                        String pin = result.getString("publicKey");
+                        store.verifyServerPin(url, pin);
+                        store.verifyServerPin(deployment, pin);
+                        var candidate = new Candidate(url, deployment, pin, result.getString("fingerprint"));
+                        runOnUiThread(() -> {
+                            if (isDestroyed()) return;
+                            busy = false;
+                            status = "Confirm the server fingerprint to continue.";
+                            Anvil.render();
+                            confirmServer(candidate);
+                        });
+                    } catch (Exception | LinkageError ex) {
+                        runOnUiThread(() -> {
+                            if (isDestroyed()) return;
+                            busy = false;
+                            status = ex instanceof IllegalArgumentException ? ex.getMessage() : "Could not discover LingCat at this address.";
+                            Anvil.render();
+                        });
+                    }
+                });
+            }).show();
+    }
+
+    private void confirmServer(Candidate candidate) {
+        new MaterialAlertDialogBuilder(this).setTitle("Verify server fingerprint")
+            .setMessage(candidate.deployment() + "\n\nSHA-256\n" + candidate.fingerprint()
+                + "\n\nCompare this fingerprint with the one provided by your server administrator through a trusted channel.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Trust and continue", (dialog, button) -> signIn(candidate)).show();
+    }
+
+    private void signIn(Candidate candidate) {
+        var fields = dialogFields();
+        var user = addField(fields, "User UUID", InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        var key = addField(fields, "Login Key (Base64)", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        var dialog = new MaterialAlertDialogBuilder(this).setTitle("Sign in").setView(fields)
+            .setNegativeButton("Cancel", null).setPositiveButton("Sign in", null).create();
+        dialog.setOnDismissListener(ignored -> key.getText().clear());
+        dialog.show();
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(button -> {
+            try {
+                var account = AccountStore.Account.create(candidate.deployment(), user.getText().toString().trim(), candidate.publicKey());
+                byte[] secret = AccountStore.decodeKey(key.getText().toString());
+                dialog.dismiss();
+                activate(account, secret, null, candidate);
+                Anvil.render();
+            } catch (Exception ex) {
+                key.setError("Enter a valid user UUID and login key.");
+            }
+        });
     }
 
     private void activate(AccountStore.Account account, byte[] newKey) {
@@ -347,6 +383,10 @@ public final class MainActivity extends Activity {
     }
 
     private void activate(AccountStore.Account account, byte[] newKey, ChatScreen resume) {
+        activate(account, newKey, resume, null);
+    }
+
+    private void activate(AccountStore.Account account, byte[] newKey, ChatScreen resume, Candidate candidate) {
         if (busy) {
             if (newKey != null) Arrays.fill(newKey, (byte) 0);
             return;
@@ -357,7 +397,13 @@ public final class MainActivity extends Activity {
                 session.close();
                 store.verifyPin(account);
                 if (secret == null) secret = store.load(account);
-                session.connect(clientAccount(account), secret);
+                if (candidate == null) session.connect(clientAccount(account), secret);
+                else {
+                    store.verifyServerPin(candidate.address(), candidate.publicKey());
+                    session.openVerifiedHttpSession(clientAccount(account));
+                    store.rememberServer(candidate.address(), candidate.deployment(), candidate.publicKey());
+                    UserApi.login(session, account.userId(), secret);
+                }
                 if (newKey != null) store.save(account, secret);
                 var saved = store.list();
                 try {
@@ -376,7 +422,7 @@ public final class MainActivity extends Activity {
     private void chooseAccountToForget() {
         var choices = accounts;
         var labels = choices.stream().map(account -> account.userId() + "\n" + account.address()).toArray(String[]::new);
-        new AlertDialog.Builder(this).setTitle("Forget saved account").setItems(labels, (dialog, index) -> {
+        new MaterialAlertDialogBuilder(this).setTitle("Forget saved account").setItems(labels, (dialog, index) -> {
             if (busy || isDestroyed()) return;
             runAccountWork(() -> {
                 session.close();
@@ -551,36 +597,12 @@ public final class MainActivity extends Activity {
 
     private static String probeNative() {
         int abi = LingCatClientManager.abiVersion();
-        if (abi != 5) return "Unsupported native ABI: " + abi;
+        if (abi != 6) return "Unsupported native ABI: " + abi;
         byte[] request = RpcV1.PackageRequest.newBuilder()
             .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
             .build().toByteArray();
         int code = LingCatClientManager.probe(request);
-        return code == 0 ? "JNI ABI 5 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
-    }
-
-    private static String checkServer(String address, String key) {
-        byte[] publicKey = Base64.decode(key, Base64.DEFAULT);
-        if (publicKey.length != 32 || address.isEmpty()) return "Enter a server URL and a 32-byte public key";
-        long session = LingCatClientManager.openProbe(address.getBytes(StandardCharsets.UTF_8), publicKey);
-        if (session <= 0) return "Noise check failed: " + session;
-        byte[] request = RpcV1.PackageRequest.newBuilder()
-            .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
-            .build().toByteArray();
-        try {
-            byte[] response = LingCatClientManager.sendProbe(session, request);
-            if (response == null) return "Noise verified, but encrypted RPC failed";
-            var packet = RpcV1.PackageResponse.parseFrom(response);
-            if (!packet.hasError() || packet.getError().getCode() != RpcV1.RpcError.RPC_ERROR_UNAUTHENTICATED)
-                return "Unexpected response to unauthenticated probe";
-        } catch (com.google.protobuf.InvalidProtocolBufferException ex) {
-            return "Invalid Protobuf response";
-        } finally {
-            LingCatClientManager.closeProbe(session);
-        }
-        return LingCatClientManager.sendProbe(session, request) == null
-            ? "Server identity verified by Noise · encrypted RPC OK"
-            : "Closed session unexpectedly accepted a request";
+        return code == 0 ? "JNI ABI 6 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
     }
 
     private void runProbe(Supplier<String> probe) {

@@ -1,0 +1,119 @@
+configurations {
+    protocolJar {
+        canBeConsumed = false
+        transitive = false
+    }
+}
+
+dependencies {
+    protocolJar 'io.github.moonleeeaf:lingcat-client-protocol:0.1.0-prototype'
+}
+
+def repo = file('../../..')
+def externalNative = providers.gradleProperty('lingcatNativeDir')
+def externalX86 = providers.gradleProperty('lingcatX86NativeDir')
+def targets = ['arm64-v8a': 'android-arm64', 'armeabi-v7a': 'android-arm', 'x86_64': 'android-x64', 'x86': 'android-x86']
+def defaultAbis = externalNative.isPresent() ? 'arm64-v8a' : 'arm64-v8a,armeabi-v7a,x86_64'
+if (externalX86.isPresent()) defaultAbis += ',x86'
+def abis = providers.gradleProperty('lingcatAbis').getOrElse(defaultAbis).split(',').collect { it.trim() }.unique()
+if (abis.isEmpty() || !abis.every { targets.containsKey(it) }) {
+    throw new GradleException('lingcatAbis must list Android ABIs: arm64-v8a, armeabi-v7a, x86_64, x86.')
+}
+abis = targets.keySet().findAll { abis.contains(it) }.toList()
+def abiLabels = ['arm64-v8a': 'arm64', 'armeabi-v7a': 'armv7', 'x86_64': 'x86_64', 'x86': 'x86']
+def abiSuffix = abis.collect { abiLabels[it] }.join('-')
+
+def nativeOutputs = abis.collectEntries { abi ->
+    def rid = targets[abi]
+    def output = abi == 'x86' && externalX86.isPresent() ? file(externalX86.get())
+        : externalNative.isPresent() ? (abis.size() == 1 ? file(externalNative.get()) : new File(file(externalNative.get()), rid))
+        : layout.buildDirectory.dir("native/${rid}").get().asFile
+    [(abi): output]
+}
+
+def publishNative = tasks.register('publishLingCatNative') {
+    group = 'build'
+    description = 'Publishes the C# NativeAOT bridge for the selected Android ABIs.'
+    doLast {
+        def sourceAbis = abis.findAll { !externalNative.isPresent() && !(it == 'x86' && externalX86.isPresent()) }
+        if (sourceAbis.contains('x86')) {
+            throw new GradleException('This .NET SDK has no Android x86 NativeAOT pack. Supply matching x86 artifacts with -PlingcatX86NativeDir.')
+        }
+        if (sourceAbis.isEmpty()) return
+        def local = new Properties()
+        def propertiesFile = file('local.properties')
+        if (propertiesFile.isFile()) propertiesFile.withInputStream { local.load(it) }
+        def sdkPath = local.getProperty('sdk.dir') ?: System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT')
+        def override = providers.gradleProperty('lingcatNdkToolchain').orNull
+        if (!override && !sdkPath) throw new GradleException('Set sdk.dir in local.properties to your Android SDK directory.')
+        def toolchain = override ? file(override) : new File(file(sdkPath), 'ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64')
+        def clang = new File(toolchain, 'bin/clang')
+        def objcopy = new File(toolchain, 'bin/llvm-objcopy')
+        if (!clang.canExecute() || !objcopy.canExecute()) {
+            throw new GradleException("NDK r26d toolchain not found at ${toolchain}. Install NDK 26.3.11579264 or set -PlingcatNdkToolchain.")
+        }
+        // Serialize publishes because the bridge shares its NuGet restore state across RIDs.
+        sourceAbis.each { abi ->
+            exec {
+                workingDir repo
+                commandLine 'dotnet', 'publish', 'src/Client/LingCat.JavaNativeBridge', '-c', 'Release', '-r', targets[abi],
+                    '-p:PublishAot=true', '-p:PublishAotUsingRuntimePack=true', "-p:CppCompilerAndLinker=${clang}",
+                    "-p:ObjCopyName=${objcopy}", '-o', nativeOutputs[abi].absolutePath
+            }
+        }
+    }
+}
+
+def sodiumOverride = providers.gradleProperty('lingcatAndroidSodium')
+if (sodiumOverride.isPresent() && abis.size() != 1) {
+    throw new GradleException('lingcatAndroidSodium may only override a single ABI build.')
+}
+def sodiumFor = { File output -> sodiumOverride.map { file(it) }.getOrElse(new File(output, 'libsodium.so')) }
+def cryptoOverride = providers.gradleProperty('lingcatAndroidCryptoJar')
+def cryptoFor = { File output -> new File(output, 'libSystem.Security.Cryptography.Native.Android.jar') }
+def cryptoJar = cryptoOverride.map { file(it) }.getOrElse(cryptoFor(nativeOutputs[abis.first()]))
+def jarContents = { File jar ->
+    // Runtime packs can ship identical entries in different ZIP order or with different timestamps.
+    new java.util.zip.ZipFile(jar).withCloseable { zip ->
+        zip.entries().findAll { !it.directory && !(it.name ==~ /META-INF\/[^\/]+\.(SF|RSA|DSA|EC)/) }.collectEntries { entry ->
+            [(entry.name): zip.getInputStream(entry).withCloseable { stream -> stream.bytes.toList() }]
+        }
+    }
+}
+
+tasks.register('assembleLingCatProtocolAar', Zip) {
+    group = 'build'
+    description = 'Packages the Java protocol library and Android NativeAOT dependencies.'
+    if (!externalNative.isPresent()) dependsOn publishNative
+    if (!cryptoOverride.isPresent()) inputs.files(nativeOutputs.values().collect(cryptoFor))
+    doFirst {
+        def artifacts = [cryptoJar]
+        nativeOutputs.values().each { output ->
+            artifacts.addAll([new File(output, 'lingcat_native.so'), sodiumFor(output)])
+            if (!cryptoOverride.isPresent()) artifacts.add(cryptoFor(output))
+        }
+        artifacts.each { input ->
+            if (!input.isFile()) throw new GradleException("Missing AAR input: ${input}")
+        }
+        if (!cryptoOverride.isPresent()) {
+            def expected = jarContents(cryptoJar)
+            if (nativeOutputs.values().any { jarContents(cryptoFor(it)) != expected })
+                throw new GradleException('Selected ABI outputs must use matching Android crypto helper JAR contents.')
+        }
+    }
+    archiveFileName = "lingcat-client-protocol-android-${abiSuffix}.aar"
+    destinationDirectory = layout.buildDirectory.dir('outputs/aar')
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    from('aar')
+    from(configurations.protocolJar) { rename { 'classes.jar' } }
+    into('libs') {
+        from(cryptoJar) { rename { 'android-crypto.jar' } }
+    }
+    nativeOutputs.each { abi, output ->
+        into("jni/${abi}") {
+            from(new File(output, 'lingcat_native.so')) { rename { 'liblingcat_native.so' } }
+            from(sodiumFor(output)) { rename { 'libsodium.so' } }
+        }
+    }
+}

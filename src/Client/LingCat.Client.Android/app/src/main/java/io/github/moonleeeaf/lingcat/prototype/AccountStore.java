@@ -25,30 +25,36 @@ import javax.crypto.spec.GCMParameterSpec;
 final class AccountStore {
     private static final String ALIAS = "lingcat.account-credentials.v1";
     private final SharedPreferences preferences;
+    private final SharedPreferences pins;
 
     AccountStore(Context context) {
         preferences = context.getSharedPreferences("accounts", Context.MODE_PRIVATE);
+        pins = context.getSharedPreferences("server-pins", Context.MODE_PRIVATE);
     }
 
     record Account(String address, String userId, String publicKey) {
         String id() { return address + "|" + userId; }
 
         static Account create(String address, String user, String key) throws Exception {
-            var uri = URI.create(address);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if ((!scheme.equals("https") && !scheme.equals("http")) || uri.getHost() == null
-                || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null)
-                throw new IllegalArgumentException("Enter an HTTP(S) server URL.");
-            int port = uri.getPort();
-            if ((scheme.equals("http") && port == 80) || (scheme.equals("https") && port == 443)) port = -1;
-            String path = uri.getRawPath();
-            if (!path.endsWith("/")) path += "/";
-            var normalized = new URI(scheme, null, uri.getHost().toLowerCase(Locale.ROOT), port, path, null, null);
             var id = UUID.fromString(user);
             if (!id.toString().equalsIgnoreCase(user) || id.equals(new UUID(0, 0)))
                 throw new IllegalArgumentException("Enter the account UUID.");
-            return new Account(normalized.toASCIIString(), id.toString(), encode(decodeKey(key)));
+            return new Account(normalizeAddress(address), id.toString(), encode(decodeKey(key)));
         }
+    }
+
+    static String normalizeAddress(String address) throws Exception {
+        var uri = URI.create(address);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if ((!scheme.equals("https") && !scheme.equals("http")) || uri.getHost() == null
+            || uri.getRawUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null)
+            throw new IllegalArgumentException("Enter an HTTP(S) server URL.");
+        int port = uri.getPort();
+        if ((scheme.equals("http") && port == 80) || (scheme.equals("https") && port == 443)) port = -1;
+        String path = uri.getRawPath();
+        if (!path.endsWith("/")) path += "/";
+        var normalized = new URI(scheme, null, uri.getHost().toLowerCase(Locale.ROOT), port, path, null, null);
+        return normalized.toASCIIString();
     }
 
     static byte[] decodeKey(String value) {
@@ -75,10 +81,23 @@ final class AccountStore {
     }
 
     void verifyPin(Account candidate) throws Exception {
+        verifyServerPin(candidate.address(), candidate.publicKey());
+    }
+
+    void verifyServerPin(String address, String publicKey) throws Exception {
+        String saved = pins.getString(address, null);
+        if (saved != null && !saved.equals(publicKey)) throw new IllegalArgumentException("Server key differs from the saved pin.");
         for (var account : list()) {
-            if (account.address().equals(candidate.address()) && !account.publicKey().equals(candidate.publicKey()))
-                throw new IllegalArgumentException("Server key differs from the saved pin. Confirm the change independently before removing saved accounts.");
+            if (account.address().equals(address) && !account.publicKey().equals(publicKey))
+                throw new IllegalArgumentException("Server key differs from the saved account pin.");
         }
+    }
+
+    void rememberServer(String address, String deployment, String key) throws Exception {
+        verifyServerPin(address, key);
+        verifyServerPin(deployment, key);
+        if (!pins.edit().putString(address, key).putString(deployment, key).commit())
+            throw new IllegalStateException("Could not save the server key.");
     }
 
     void save(Account account, byte[] loginKey) throws Exception {

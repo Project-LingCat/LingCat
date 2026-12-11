@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'LingCatAndroid'
+rootProject.name = 'LingCat.Client.Android'
 include ':app'
 if (!providers.gradleProperty('lingcatProtocolAar').isPresent()) {
     includeBuild('../LingCat.ClientProtocol.Java')

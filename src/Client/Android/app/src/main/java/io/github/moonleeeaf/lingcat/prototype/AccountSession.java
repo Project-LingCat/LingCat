@@ -57,6 +57,21 @@ final class AccountSession implements AutoCloseable {
         } finally { java.util.Arrays.fill(login, (byte) 0); }
     }
 
+    RpcV1.GetChatMessagesResponse history(String chatId, long after) throws Exception {
+        var response = send(RpcV1.PackageRequest.newBuilder().setGetChatMessages(
+            RpcV1.GetChatMessagesRequest.newBuilder().setChatId(chatId).setAfterSequence(after)).build());
+        if (!response.hasGetChatMessages()) throw new IOException("Unexpected history response.");
+        return response.getGetChatMessages();
+    }
+
+    RpcV1.ChatMessageInfo sendText(String chatId, String clientId, String text) throws Exception {
+        var response = send(RpcV1.PackageRequest.newBuilder().setSendChatMessage(RpcV1.SendChatMessageRequest.newBuilder()
+            .setChatId(chatId).setClientMessageId(clientId).setText(text)).build());
+        if (!response.hasSendChatMessage() || !response.getSendChatMessage().hasMessage())
+            throw new IOException("Unexpected send response.");
+        return response.getSendChatMessage().getMessage();
+    }
+
     private RpcV1.PackageResponse send(RpcV1.PackageRequest request) throws Exception {
         byte[] bytes = request.toByteArray();
         byte[] reply;

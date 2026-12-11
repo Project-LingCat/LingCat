@@ -45,6 +45,10 @@ Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，
 
 账号登录后先订阅，再读取会话列表；实时事件更新已知会话的最新序号和排序。遇到新会话或断线可手动刷新。切换账号会关闭旧 HTTP 和 WebSocket 句柄，并丢弃已排队的旧界面更新。
 
+## 文本聊天
+
+点击任一会话可查看历史、加载下一页并发送文本。HTTP 发送回执和 WebSocket 推送会合并去重；若实时序号跳跃，客户端按最后连续序号补拉。断线后点击 **Reconnect and sync**，会重建会话并补齐当前聊天的历史。发送未确认时，可在当前聊天页点击 **Retry send**，沿用原 `client_message_id`。聊天页状态只保存在内存中；切换账号后重新加载。
+
 ## Android 版本兼容性
 
 r26d 是构建工具版本，不等于最低 Android 版本。原型的 `minSdk` 为 24（Android 7.0），且只打包 `arm64-v8a`；本次两份 `.so` 的 ELF Android 标记均为 API 21。标记不是运行兼容性的证明：目前只在 Android 14 的 ARM64 设备上验证，发布前应测试最低目标版本，并验证 16 KB 页设备上的 APK 安装和原生库加载。

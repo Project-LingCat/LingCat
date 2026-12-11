@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -40,12 +41,38 @@ public final class MainActivity extends Activity {
     private AccountStore.Account active;
     private String status = "Ready";
     private boolean busy;
+    private ChatScreen conversation;
+
+    private static final class ChatScreen {
+        final String id;
+        final String title;
+        final ChatTimeline timeline;
+        EditText input;
+        boolean loading;
+        boolean sending;
+        boolean more;
+        String notice = "";
+        PendingText pending;
+
+        ChatScreen(String id, String title) {
+            this.id = id;
+            this.title = title;
+            timeline = new ChatTimeline(id);
+        }
+    }
+
+    private record PendingText(String id, String text) { }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new AccountStore(this);
         setContentView(new RenderableView(this) {
             @Override public void view() {
+                var opened = conversation;
+                if (opened != null) {
+                    renderChat(opened);
+                    return;
+                }
                 scrollView(() -> {
                     size(MATCH, MATCH);
                     linearLayout(() -> {
@@ -121,19 +148,171 @@ public final class MainActivity extends Activity {
                             });
                         });
                         textView(() -> text(status));
-                        for (var chat : chats) textView(() -> {
+                        for (var chat : chats) button(() -> {
                             size(MATCH, WRAP);
                             padding(dip(8));
-                            String label = chat.hasGroup() ? chat.getGroup().getName()
-                                : chat.hasDirect() && active != null && chat.getDirect().getPeerUserId().equals(active.userId())
-                                    ? "Saved messages" : chat.hasDirect() ? "Direct · " + chat.getDirect().getPeerUserId() : "Chat";
+                            String label = chatTitle(chat);
                             text(label + "\n" + chat.getChatId() + " · #" + chat.getLastMessageSequence());
+                            enabled(!busy && active != null);
+                            onClick(v -> {
+                                if (busy || active == null) return;
+                                conversation = new ChatScreen(chat.getChatId(), label);
+                                loadHistory(conversation, false);
+                            });
                         });
                     });
                 });
             }
         });
         runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account.", 0));
+    }
+
+    private String chatTitle(RpcV1.MyChatInfo chat) {
+        if (chat.hasGroup()) return chat.getGroup().getName();
+        if (!chat.hasDirect()) return "Chat";
+        String peer = chat.getDirect().getPeerUserId();
+        return active != null && peer.equals(active.userId()) ? "Saved messages" : "Direct · " + peer;
+    }
+
+    private void renderChat(ChatScreen page) {
+        linearLayout(() -> {
+            size(MATCH, MATCH);
+            padding(dip(12));
+            orientation(LinearLayout.VERTICAL);
+            button(() -> { text("Back to chats"); onClick(v -> leaveChat()); });
+            textView(() -> text(page.title));
+            textView(() -> text(page.notice.isEmpty() ? status : page.notice));
+            button(() -> {
+                text("Reconnect and sync");
+                enabled(!busy && !page.sending && active != null);
+                onClick(v -> { if (!busy && !page.sending && active != null) activate(active, null, page); });
+            });
+            button(() -> {
+                text(page.loading ? "Loading…" : page.more ? "Load next page" : "Sync history");
+                enabled(!busy && !page.loading && active != null);
+                onClick(v -> loadHistory(page, false));
+            });
+            scrollView(() -> {
+                size(MATCH, 0);
+                weight(1);
+                linearLayout(() -> {
+                    size(MATCH, WRAP);
+                    orientation(LinearLayout.VERTICAL);
+                    for (var message : page.timeline.messages()) textView(() -> {
+                        size(MATCH, WRAP);
+                        padding(dip(6));
+                        String sender = active != null && active.userId().equals(message.getSenderId()) ? "You" : message.getSenderId();
+                        text("#" + message.getSequence() + " · " + sender + "\n" + message.getText());
+                    });
+                });
+            });
+            editText(() -> {
+                size(MATCH, WRAP);
+                hint("Message");
+                enabled(!busy && active != null && page.pending == null);
+                init(() -> page.input = (EditText) Anvil.currentView());
+            });
+            button(() -> {
+                text(page.pending == null ? "Send" : "Retry send");
+                enabled(!busy && !page.sending && active != null);
+                onClick(v -> sendMessage(page));
+            });
+            if (page.pending != null && !page.sending) button(() -> {
+                text("Discard pending message");
+                enabled(!busy);
+                onClick(v -> {
+                    page.pending = null;
+                    page.notice = "";
+                    page.input.getText().clear();
+                });
+            });
+        });
+    }
+
+    private void leaveChat() {
+        if (busy) return;
+        conversation = null;
+        Anvil.render();
+    }
+
+    @Override public void onBackPressed() {
+        if (conversation != null) leaveChat();
+        else super.onBackPressed();
+    }
+
+    private boolean isCurrent(ChatScreen page, long generation) {
+        return !isDestroyed() && conversation == page && eventGeneration == generation && active != null;
+    }
+
+    private void loadHistory(ChatScreen page, boolean catchUp) {
+        if (page.loading || busy || active == null || conversation != page) return;
+        long generation = eventGeneration;
+        long after = page.timeline.cursor();
+        page.loading = true;
+        worker.execute(() -> {
+            try {
+                var batch = session.history(page.id, after);
+                runOnUiThread(() -> {
+                    if (!isCurrent(page, generation)) return;
+                    page.loading = false;
+                    try {
+                        page.timeline.mergePage(after, batch);
+                        page.more = batch.getHasMore();
+                        if (page.timeline.cursor() > after && (page.timeline.hasGap() || (catchUp && page.more)))
+                            loadHistory(page, catchUp);
+                    } catch (java.io.IOException ex) { page.notice = ex.getMessage(); }
+                    Anvil.render();
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    if (!isCurrent(page, generation)) return;
+                    page.loading = false;
+                    page.notice = "History could not be loaded. Sync again or reconnect.";
+                    Anvil.render();
+                });
+            }
+        });
+    }
+
+    private void sendMessage(ChatScreen page) {
+        if (busy || active == null || page.sending || conversation != page) return;
+        if (page.pending == null) {
+            String value = page.input.getText().toString();
+            if (value.trim().isEmpty() || value.getBytes(StandardCharsets.UTF_8).length > 1536) {
+                page.notice = "Enter a message of up to 1536 UTF-8 bytes.";
+                return;
+            }
+            page.pending = new PendingText(UUID.randomUUID().toString(), value);
+        }
+        var pending = page.pending;
+        page.sending = true;
+        page.notice = "Sending…";
+        long generation = eventGeneration;
+        worker.execute(() -> {
+            try {
+                var message = session.sendText(page.id, pending.id(), pending.text());
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && generation == eventGeneration) applyEvent(generation, message);
+                    if (!isCurrent(page, generation)) return;
+                    page.sending = false;
+                    clearPending(page);
+                    Anvil.render();
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    if (!isCurrent(page, generation)) return;
+                    page.sending = false;
+                    if (page.pending != null) page.notice = "Send not confirmed. Retry the same message or reconnect.";
+                    Anvil.render();
+                });
+            }
+        });
+    }
+
+    private void clearPending(ChatScreen page) {
+        page.pending = null;
+        page.notice = "";
+        page.input.getText().clear();
     }
 
     private void addAccount() {
@@ -151,6 +330,10 @@ public final class MainActivity extends Activity {
     }
 
     private void activate(AccountStore.Account account, byte[] newKey) {
+        activate(account, newKey, null);
+    }
+
+    private void activate(AccountStore.Account account, byte[] newKey, ChatScreen resume) {
         if (busy) {
             if (newKey != null) Arrays.fill(newKey, (byte) 0);
             return;
@@ -176,7 +359,7 @@ public final class MainActivity extends Activity {
             } finally {
                 if (secret != null) Arrays.fill(secret, (byte) 0);
             }
-        });
+        }, resume);
     }
 
     private void chooseAccountToForget() {
@@ -194,9 +377,18 @@ public final class MainActivity extends Activity {
     }
 
     private void runAccountWork(java.util.concurrent.Callable<Screen> work) {
+        runAccountWork(work, null);
+    }
+
+    private void runAccountWork(java.util.concurrent.Callable<Screen> work, ChatScreen resume) {
         busy = true;
         long generation = ++eventGeneration;
         active = null;
+        conversation = resume;
+        if (resume != null) {
+            resume.loading = false;
+            resume.notice = "";
+        }
         chats = Collections.emptyList();
         status = "Connecting…";
         var previous = accounts;
@@ -215,10 +407,13 @@ public final class MainActivity extends Activity {
                 accounts = ready.accounts();
                 active = ready.active();
                 chats = ready.chats();
+                if (resume != null && active != null && chats.stream().noneMatch(chat -> chat.getChatId().equals(resume.id)))
+                    conversation = null;
                 status = ready.status();
                 busy = false;
-                Anvil.render();
                 if (ready.events() > 0) readEvents(ready.events(), generation);
+                if (conversation != null && active != null) loadHistory(conversation, true);
+                Anvil.render();
             });
         });
     }
@@ -251,6 +446,14 @@ public final class MainActivity extends Activity {
 
     private void applyEvent(long generation, RpcV1.ChatMessageInfo message) {
         if (isDestroyed() || generation != eventGeneration || active == null) return;
+        var page = conversation;
+        if (page != null && page.id.equals(message.getChatId())) {
+            page.timeline.merge(message);
+            if (page.pending != null && active.userId().equals(message.getSenderId())
+                && page.pending.id().equals(message.getClientMessageId())) clearPending(page);
+            if (page.timeline.hasGap()) loadHistory(page, true);
+            Anvil.render();
+        }
         var updated = new ArrayList<>(chats);
         for (int i = 0; i < updated.size(); i++) {
             var chat = updated.get(i);

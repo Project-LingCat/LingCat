@@ -1,15 +1,15 @@
 # Android 协议原型
 
-Android 应用在 `src/Client/LingCat.Client.Android`，通过 Gradle `includeBuild` 引用独立的 `LingCat.ClientProtocol.Java`。Java 库从共享的 `rpc_v1.proto` 运行 `protoc --java_out=lite`，生成文件留在 `build/`。可独立运行 `gradle -p src/Client/LingCat.ClientProtocol.Java test jar`。`LingCat.JavaNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数。
+Android 应用在 `src/Client/LingCat.Client.Android`，通过 Gradle `includeBuild` 引用独立的 `LingCat.ClientProtocol.Java`。Java 库从共享的 `rpc_v1.proto` 运行 `protoc --java_out=lite`，生成文件留在 `build/`。可独立运行 `./src/Client/LingCat.Client.Android/gradlew -p src/Client/LingCat.ClientProtocol.Java test jar`。`LingCat.JavaNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数。
 
 ## 构建和运行
 
-用 Android Studio 打开 `src/Client/LingCat.Client.Android`，或在该目录的 `local.properties` 中设置 `sdk.dir`（填写 SDK 目录的绝对路径，不加引号）。构建会优先使用 `sdk.dir`，再尝试 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`。`local.properties` 不加入版本控制。
+用 Android Studio 打开 `src/Client/LingCat.Client.Android`，或在该目录的 `local.properties` 中设置 `sdk.dir`（填写 SDK 目录的绝对路径，不加引号）。构建会优先使用 `sdk.dir`，再尝试 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`。`local.properties` 和 `gradle.properties` 不加入版本控制；新克隆后需在项目根目录创建 `gradle.properties`，至少包含 `android.useAndroidX=true`，否则 Material Components 依赖会导致构建失败。
 
-从源码构建需要 JDK 17 或 21、Gradle 8.4、`protoc`、Android SDK 34、Linux x64 的 NDK r26d（`26.3.11579264`）以及仓库指定的 .NET SDK。从仓库根目录执行：
+从源码构建需要 JDK 17 或 21、`protoc`、Android SDK 34、Linux x64 的 NDK r26d（`26.3.11579264`）以及仓库指定的 .NET SDK。项目沿用 v0.1 的 Gradle 8.4 wrapper 和 Android Gradle Plugin 8.3.0，从仓库根目录执行：
 
 ```sh
-gradle -p src/Client/LingCat.Client.Android :app:assembleDebug
+./src/Client/LingCat.Client.Android/gradlew -p src/Client/LingCat.Client.Android :app:assembleDebug
 adb install -r src/Client/LingCat.Client.Android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -20,13 +20,13 @@ adb install -r src/Client/LingCat.Client.Android/app/build/outputs/apk/debug/app
 只需要 AAR 时，执行：
 
 ```sh
-gradle -p src/Client/LingCat.Client.Android assembleLingCatProtocolAar
+./src/Client/LingCat.Client.Android/gradlew -p src/Client/LingCat.Client.Android assembleLingCatProtocolAar
 ```
 
 默认产物为 `src/Client/LingCat.Client.Android/build/outputs/aar/lingcat-client-protocol-android-arm64-armv7-x86_64.aar`。可用 `-PlingcatAbis=x86_64` 等参数选择目标 ABI；AAR 名称会带上所选 ABI，排列与参数顺序无关。应用开发者可以直接引用它，无需重新编译原生库。以本仓库原型为例：
 
 ```sh
-gradle -p src/Client/LingCat.Client.Android :app:assembleDebug \
+./src/Client/LingCat.Client.Android/gradlew -p src/Client/LingCat.Client.Android :app:assembleDebug \
   -PlingcatProtocolAar="$PWD/src/Client/LingCat.Client.Android/build/outputs/aar/lingcat-client-protocol-android-arm64-armv7-x86_64.aar"
 ```
 

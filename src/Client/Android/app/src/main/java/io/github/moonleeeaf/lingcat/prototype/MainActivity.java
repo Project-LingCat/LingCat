@@ -15,10 +15,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.function.Supplier;
 
+import lingcat.ChatApi;
+import lingcat.LingCatClientManager;
 import lingcat.v1.RpcV1;
 import trikita.anvil.Anvil;
 import trikita.anvil.RenderableView;
@@ -27,10 +29,11 @@ import static trikita.anvil.DSL.*;
 
 public final class MainActivity extends Activity {
     // Serializes teardown and connection attempts even across Activity recreation.
-    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final AccountSession session = new AccountSession();
-    private final ExecutorService eventReader = Executors.newSingleThreadExecutor();
+    private static final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+    private final LingCatClientManager session = new LingCatClientManager(worker);
     private long eventGeneration;
+    private boolean refreshingChats;
+    private boolean refreshAgain;
     private AccountStore store;
     private EditText address;
     private EditText pinnedKey;
@@ -49,6 +52,7 @@ public final class MainActivity extends Activity {
         final ChatTimeline timeline;
         EditText input;
         boolean loading;
+        boolean catchUpRequested;
         boolean sending;
         boolean more;
         String notice = "";
@@ -164,7 +168,7 @@ public final class MainActivity extends Activity {
                 });
             }
         });
-        runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account.", 0));
+        runAccountWork(() -> new Screen(store.list(), null, Collections.emptyList(), "Choose or add an account."));
     }
 
     private String chatTitle(RpcV1.MyChatInfo chat) {
@@ -245,21 +249,29 @@ public final class MainActivity extends Activity {
     }
 
     private void loadHistory(ChatScreen page, boolean catchUp) {
-        if (page.loading || busy || active == null || conversation != page) return;
+        if (busy || active == null || conversation != page) return;
+        if (page.loading) {
+            page.catchUpRequested |= catchUp;
+            return;
+        }
+        page.catchUpRequested = false;
         long generation = eventGeneration;
         long after = page.timeline.cursor();
         page.loading = true;
         worker.execute(() -> {
             try {
-                var batch = session.history(page.id, after);
+                var batch = ChatApi.getChatMessages(session, page.id, after);
                 runOnUiThread(() -> {
                     if (!isCurrent(page, generation)) return;
                     page.loading = false;
+                    boolean keepSyncing = catchUp || page.catchUpRequested;
+                    boolean runAgain = page.catchUpRequested;
+                    page.catchUpRequested = false;
                     try {
                         page.timeline.mergePage(after, batch);
                         page.more = batch.getHasMore();
-                        if (page.timeline.cursor() > after && (page.timeline.hasGap() || (catchUp && page.more)))
-                            loadHistory(page, catchUp);
+                        if (runAgain || (page.timeline.cursor() > after && (page.timeline.hasGap() || (keepSyncing && page.more))))
+                            loadHistory(page, keepSyncing);
                     } catch (java.io.IOException ex) { page.notice = ex.getMessage(); }
                     Anvil.render();
                 });
@@ -267,6 +279,7 @@ public final class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (!isCurrent(page, generation)) return;
                     page.loading = false;
+                    if (page.catchUpRequested) loadHistory(page, true);
                     page.notice = "History could not be loaded. Sync again or reconnect.";
                     Anvil.render();
                 });
@@ -290,7 +303,7 @@ public final class MainActivity extends Activity {
         long generation = eventGeneration;
         worker.execute(() -> {
             try {
-                var message = session.sendText(page.id, pending.id(), pending.text());
+                var message = ChatApi.sendChatMessage(session, page.id, pending.id(), pending.text());
                 runOnUiThread(() -> {
                     if (!isDestroyed() && generation == eventGeneration) applyEvent(generation, message);
                     if (!isCurrent(page, generation)) return;
@@ -344,17 +357,15 @@ public final class MainActivity extends Activity {
                 session.close();
                 store.verifyPin(account);
                 if (secret == null) secret = store.load(account);
-                session.connect(account, secret);
+                session.connect(clientAccount(account), secret);
                 if (newKey != null) store.save(account, secret);
                 var saved = store.list();
                 try {
-                    long events = session.openEvents(account, secret);
-                    var rows = session.chats();
-                    return new Screen(saved, account, rows, "Chats: " + rows.size() + (events > 0
-                        ? " · Live" : " · Live unavailable (" + events + ")"), events);
+                    var rows = ChatApi.getMyChats(session);
+                    return new Screen(saved, account, rows, "Chats: " + rows.size() + " · Connecting live…");
                 } catch (Exception ex) {
                     session.close();
-                    return new Screen(saved, null, Collections.emptyList(), "Could not load chats. Select the account to retry.", 0);
+                    return new Screen(saved, null, Collections.emptyList(), "Could not load chats. Select the account to retry.");
                 }
             } finally {
                 if (secret != null) Arrays.fill(secret, (byte) 0);
@@ -370,7 +381,7 @@ public final class MainActivity extends Activity {
             runAccountWork(() -> {
                 session.close();
                 store.remove(choices.get(index));
-                return new Screen(store.list(), null, Collections.emptyList(), "Account removed from this device.", 0);
+                return new Screen(store.list(), null, Collections.emptyList(), "Account removed from this device.");
             });
             Anvil.render();
         }).show();
@@ -383,10 +394,13 @@ public final class MainActivity extends Activity {
     private void runAccountWork(java.util.concurrent.Callable<Screen> work, ChatScreen resume) {
         busy = true;
         long generation = ++eventGeneration;
+        refreshingChats = false;
+        refreshAgain = false;
         active = null;
         conversation = resume;
         if (resume != null) {
             resume.loading = false;
+            resume.catchUpRequested = false;
             resume.notice = "";
         }
         chats = Collections.emptyList();
@@ -399,7 +413,7 @@ public final class MainActivity extends Activity {
                 session.close();
                 String reason = ex instanceof java.io.IOException || ex instanceof IllegalArgumentException
                     ? ex.getMessage() : "Could not access the account or native library.";
-                result = new Screen(previous, null, Collections.emptyList(), reason, 0);
+                result = new Screen(previous, null, Collections.emptyList(), reason);
             }
             Screen ready = result;
             runOnUiThread(() -> {
@@ -411,7 +425,7 @@ public final class MainActivity extends Activity {
                     conversation = null;
                 status = ready.status();
                 busy = false;
-                if (ready.events() > 0) readEvents(ready.events(), generation);
+                if (ready.active() != null) subscribe(ready.active(), generation);
                 if (conversation != null && active != null) loadHistory(conversation, true);
                 Anvil.render();
             });
@@ -419,25 +433,91 @@ public final class MainActivity extends Activity {
     }
 
     private record Screen(List<AccountStore.Account> accounts, AccountStore.Account active,
-        List<RpcV1.MyChatInfo> chats, String status, long events) { }
+        List<RpcV1.MyChatInfo> chats, String status) { }
 
-    private void readEvents(long handle, long generation) {
-        eventReader.execute(() -> {
-            try {
-                byte[] data;
-                while ((data = NativeBridge.receiveEvent(handle)) != null) {
-                    var packet = RpcV1.PackageEvent.parseFrom(data);
-                    if (!packet.hasChatMessageCreated() || !packet.getChatMessageCreated().hasMessage()) continue;
-                    var message = packet.getChatMessageCreated().getMessage();
-                    runOnUiThread(() -> applyEvent(generation, message));
-                }
-            } catch (com.google.protobuf.InvalidProtocolBufferException | LinkageError ex) {
-                Log.w("LingCatPrototype", "Realtime event reader stopped", ex);
-            } finally {
-                NativeBridge.closeWebSocketSession(handle);
+    private static LingCatClientManager.Account clientAccount(AccountStore.Account account) {
+        return new LingCatClientManager.Account(account.address(), account.userId(), AccountStore.decodeKey(account.publicKey()));
+    }
+
+    private void subscribe(AccountStore.Account account, long generation) {
+        worker.execute(() -> session.subscribe(clientAccount(account), () -> store.load(account), new LingCatClientManager.WebSocketListener() {
+            @Override public void onConnected() {
                 runOnUiThread(() -> {
                     if (isDestroyed() || generation != eventGeneration) return;
-                    status = "Live connection closed. Refresh chats to reconnect.";
+                    status = "Chats: " + chats.size() + " · Live";
+                    syncChats(generation);
+                });
+            }
+
+            @Override public void onEvent(RpcV1.PackageEvent packet) {
+                if (!packet.hasChatMessageCreated() || !packet.getChatMessageCreated().hasMessage()) return;
+                var message = packet.getChatMessageCreated().getMessage();
+                runOnUiThread(() -> applyEvent(generation, message));
+            }
+
+            @Override public void onDisconnected(LingCatClientManager.DisconnectReason reason) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != eventGeneration) return;
+                    status = "Live connection closed (" + reason + ").";
+                    Anvil.render();
+                });
+            }
+
+            @Override public void onRetryScheduled(long delaySeconds) {
+                showConnectionStatus(generation, "Reconnecting in " + delaySeconds + " s…");
+            }
+
+            @Override public void onConnectionFailed(long code) {
+                showConnectionStatus(generation, switch ((int) code) {
+                    case -2, -6 -> "Server identity verification failed. Check the trusted key.";
+                    case -5 -> "Live login rejected. Check the account credentials.";
+                    default -> "Live connection unavailable (" + code + ").";
+                });
+            }
+        }));
+    }
+
+    private void showConnectionStatus(long generation, String value) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || generation != eventGeneration) return;
+            status = value;
+            Anvil.render();
+        });
+    }
+
+    private void syncChats(long generation) {
+        if (active == null || generation != eventGeneration) return;
+        if (refreshingChats) {
+            refreshAgain = true;
+            return;
+        }
+        refreshingChats = true;
+        refreshAgain = false;
+        worker.execute(() -> {
+            try {
+                var rows = ChatApi.getMyChats(session);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != eventGeneration) return;
+                    refreshingChats = false;
+                    // An event can reach the UI before this snapshot. Keep its newer summary.
+                    var current = new java.util.HashMap<String, RpcV1.MyChatInfo>();
+                    for (var chat : chats) current.put(chat.getChatId(), chat);
+                    for (int i = 0; i < rows.size(); i++) {
+                        var old = current.get(rows.get(i).getChatId());
+                        if (old != null && old.getLastMessageSequence() > rows.get(i).getLastMessageSequence()) rows.set(i, old);
+                    }
+                    rows.sort((a, b) -> Long.compare(b.getLastActivityAtUnixMs(), a.getLastActivityAtUnixMs()));
+                    chats = rows;
+                    if (conversation != null) loadHistory(conversation, true);
+                    if (refreshAgain) syncChats(generation);
+                    Anvil.render();
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || generation != eventGeneration) return;
+                    refreshingChats = false;
+                    status = "Could not sync chats. Try refreshing.";
+                    if (refreshAgain) syncChats(generation);
                     Anvil.render();
                 });
             }
@@ -466,30 +546,29 @@ public final class MainActivity extends Activity {
             Anvil.render();
             return;
         }
-        status = "New conversation. Refresh chats to discover it.";
-        Anvil.render();
+        syncChats(generation);
     }
 
     private static String probeNative() {
-        int abi = NativeBridge.abiVersion();
-        if (abi != 3) return "Unsupported native ABI: " + abi;
+        int abi = LingCatClientManager.abiVersion();
+        if (abi != 5) return "Unsupported native ABI: " + abi;
         byte[] request = RpcV1.PackageRequest.newBuilder()
             .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
             .build().toByteArray();
-        int code = NativeBridge.probe(request);
-        return code == 0 ? "JNI ABI 3 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
+        int code = LingCatClientManager.probe(request);
+        return code == 0 ? "JNI ABI 5 · Protobuf Lite → C# · libsodium OK" : "Native probe failed: " + code;
     }
 
     private static String checkServer(String address, String key) {
         byte[] publicKey = Base64.decode(key, Base64.DEFAULT);
         if (publicKey.length != 32 || address.isEmpty()) return "Enter a server URL and a 32-byte public key";
-        long session = NativeBridge.openHttpSession(address.getBytes(StandardCharsets.UTF_8), publicKey);
+        long session = LingCatClientManager.openProbe(address.getBytes(StandardCharsets.UTF_8), publicKey);
         if (session <= 0) return "Noise check failed: " + session;
         byte[] request = RpcV1.PackageRequest.newBuilder()
             .setGetMyChats(RpcV1.GetMyChatsRequest.newBuilder().setLimit(1))
             .build().toByteArray();
         try {
-            byte[] response = NativeBridge.sendHttpRequest(session, request);
+            byte[] response = LingCatClientManager.sendProbe(session, request);
             if (response == null) return "Noise verified, but encrypted RPC failed";
             var packet = RpcV1.PackageResponse.parseFrom(response);
             if (!packet.hasError() || packet.getError().getCode() != RpcV1.RpcError.RPC_ERROR_UNAUTHENTICATED)
@@ -497,9 +576,9 @@ public final class MainActivity extends Activity {
         } catch (com.google.protobuf.InvalidProtocolBufferException ex) {
             return "Invalid Protobuf response";
         } finally {
-            NativeBridge.closeHttpSession(session);
+            LingCatClientManager.closeProbe(session);
         }
-        return NativeBridge.sendHttpRequest(session, request) == null
+        return LingCatClientManager.sendProbe(session, request) == null
             ? "Server identity verified by Noise · encrypted RPC OK"
             : "Closed session unexpectedly accepted a request";
     }
@@ -527,8 +606,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         ++eventGeneration;
-        worker.execute(session::close);
-        eventReader.shutdownNow();
+        worker.execute(session::shutdown);
         super.onDestroy();
     }
 }

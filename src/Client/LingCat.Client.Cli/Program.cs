@@ -7,6 +7,7 @@ using System.Text.Json.Serialization;
 
 using Google.Protobuf;
 
+using LingCat.ClientProtocol;
 using LingCat.Protocol;
 using LingCat.Protocol.V1;
 
@@ -56,7 +57,7 @@ try
         var login = new UserLoginRequest { UserId = userId.ToString("D"), LoginKey = ReadLoginKey() };
         try
         {
-            Check(await session.SendAsync(new PackageRequest { UserLogin = login }, ct));
+            await UserApi.LoginAsync(session.SendAsync, login, ct);
             await requests(session, identity, login, ct);
         }
         finally { login.LoginKey = ByteString.Empty; }
@@ -81,25 +82,23 @@ static Func<EncryptedHttpSession, ServerIdentity, UserLoginRequest, Cancellation
         case ["watch"]:
             return WatchAsync;
         case ["direct", var peer] when peer == "self" || IsId(peer):
-            return async (session, _, _, ct) => WriteJson(Check(await session.SendAsync(new PackageRequest
-            {
-                GetOrCreateDirectChat = new() { PeerUserId = peer == "self" ? user.ToString("D") : Guid.Parse(peer).ToString("D") }
-            }, ct)).GetOrCreateDirectChat.Chat);
+            return async (session, _, _, ct) => WriteJson(await ChatApi.GetOrCreateDirectChatAsync(
+                session.SendAsync, peer == "self" ? user : Guid.Parse(peer), ct));
         case ["send", var chat, var text, ..] when IsId(chat) && !string.IsNullOrWhiteSpace(text)
             && (args.Length == 3 || args.Length == 4 && IsId(args[3])):
             var clientId = args.Length == 4 ? Guid.Parse(args[3]) : Guid.NewGuid();
             return async (session, _, _, ct) =>
             {
                 Console.Error.WriteLine($"client_message_id: {clientId:D}");
-                WriteJson(Check(await session.SendAsync(new PackageRequest
+                WriteJson(await ChatApi.SendChatMessageAsync(session.SendAsync, new SendChatMessageRequest
                 {
-                    SendChatMessage = new() { ChatId = Guid.Parse(chat).ToString("D"), ClientMessageId = clientId.ToString("D"), Text = text }
-                }, ct)).SendChatMessage.Message);
+                    ChatId = Guid.Parse(chat).ToString("D"), ClientMessageId = clientId.ToString("D"), Text = text
+                }, ct));
             };
         case ["history", var chat, ..] when IsId(chat) && (args.Length == 2 || args.Length == 3
             && long.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out _)):
             long after = args.Length == 3 ? long.Parse(args[2], CultureInfo.InvariantCulture) : 0;
-            return (session, _, _, ct) => ReadHistoryAsync(session, Guid.Parse(chat).ToString("D"), after, ct);
+            return (session, _, _, ct) => ReadHistoryAsync(session, Guid.Parse(chat), after, ct);
         default:
             return null;
     }
@@ -112,24 +111,18 @@ static async Task ListChatsAsync(EncryptedHttpSession session, CancellationToken
     string cursor = "";
     do
     {
-        var page = Check(await session.SendAsync(new PackageRequest
-        {
-            GetMyChats = new() { AfterChatId = cursor }
-        }, ct)).GetMyChats;
+        var page = await ChatApi.GetMyChatsAsync(session.SendAsync, cursor, cancellationToken: ct);
         foreach (var chat in page.Chats) WriteJson(chat);
         cursor = page.NextAfterChatId;
     } while (cursor.Length != 0);
 }
 
-static async Task ReadHistoryAsync(EncryptedHttpSession session, string chatId, long after, CancellationToken ct)
+static async Task ReadHistoryAsync(EncryptedHttpSession session, Guid chatId, long after, CancellationToken ct)
 {
     bool more;
     do
     {
-        var page = Check(await session.SendAsync(new PackageRequest
-        {
-            GetChatMessages = new() { ChatId = chatId, AfterSequence = after }
-        }, ct)).GetChatMessages;
+        var page = await ChatApi.GetChatMessagesAsync(session.SendAsync, chatId, after, cancellationToken: ct);
         foreach (var message in page.Messages) WriteJson(message);
         after = page.NextAfterSequence;
         more = page.HasMore;
@@ -143,9 +136,6 @@ static async Task WatchAsync(EncryptedHttpSession _, ServerIdentity identity, Us
     while (await events.ReceiveAsync(ct) is { } packet) WriteJson(packet);
     Console.Error.WriteLine("实时连接已关闭；重连后可用 chats 和 history 补拉。");
 }
-
-static PackageResponse Check(PackageResponse response) => response.Error is { } error
-    ? throw new IOException($"RPC failed: {error.Code}.") : response;
 
 // Encode before printing so remote text can't emit terminal control sequences.
 static void WriteJson(IMessage message)

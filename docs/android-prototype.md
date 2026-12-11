@@ -1,6 +1,6 @@
 # Android 协议原型
 
-项目在 `src/Client/Android`。原生 `Activity` 用 Anvil 渲染诊断页；Gradle 从共享的 `rpc_v1.proto` 运行 v0.1 同款 `protoc --java_out=lite`，生成的 Java 文件留在 `build/`。`LingCat.AndroidNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数，没有 C shim。Java 在后台线程调用探测函数。
+Android 应用在 `src/Client/Android`，通过 Gradle `includeBuild` 引用独立的 `LingCat.ClientProtocol.Java`。Java 库从共享的 `rpc_v1.proto` 运行 `protoc --java_out=lite`，生成文件留在 `build/`。可独立运行 `gradle -p src/Client/LingCat.ClientProtocol.Java test jar`。JAR 不包含 `.so`；需要运行 JNI 时，由应用打包与目标平台匹配的原生依赖。原型界面使用 Anvil，`LingCat.AndroidNativeBridge` 用 `[UnmanagedCallersOnly]` 直接导出 JNI 函数。
 
 ## 构建和运行
 
@@ -23,9 +23,9 @@ adb install -r src/Client/Android/app/build/outputs/apk/debug/app-debug.apk
 
 Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，并放入 Android 版 `libsodium.so` 与匹配的运行时辅助 JAR。C# 的 `JNI_OnLoad` 将 JVM 交给 .NET Android 加密库初始化。NDK r20b 可以链接，但真机加载时缺少 ARM64 原子操作符号，因此使用 r26d。更换 linker 后，先清理对应 RID 的旧产物再发布。
 
-打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 3 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
+打开 **LingCat Prototype**，点击 **Test JNI and Protobuf Lite**；应显示 `JNI ABI 5 · Protobuf Lite → C# · libsodium OK`。输入可达的 LingCat 服务地址和由可信渠道取得的 Base64 公钥，点击 **Verify Noise handshake**。也可用 `adb reverse tcp:5204 tcp:5204` 连接电脑上的本地服务，手机端地址填 `http://127.0.0.1:5204/`，有部署前缀时可一并填写。握手探测不需要登录凭证。
 
-## HTTP 会话接口（JNI ABI 2）
+## HTTP 会话接口
 
 在后台线程调用 `openHttpSession(utf8Address, pinnedPublicKey)`。它执行服务发现并用固定公钥验证 Noise 握手，成功返回正数句柄；`-1` 表示参数无效，`-3` 表示无法建立连接。后续用 `sendHttpRequest(handle, request.toByteArray())` 发送 Protobuf Lite 的 `PackageRequest`，例如先登录再查询会话列表。请求 ID 由协议层生成。
 
@@ -37,13 +37,17 @@ Gradle 把 `lingcat_native.so` 打包为 `lib/arm64-v8a/liblingcat_native.so`，
 
 填入服务器 URL、可信 Noise 公钥、用户 UUID 和登录 Key，点击 **Add and sign in**。登录成功后保存账号，并分页加载私聊、自聊和群聊。已保存的账号通过 **Switch** 切换；关闭旧会话并清空旧列表后才登录新账号。**Refresh chats** 会重新握手并读取列表，**Forget saved account** 删除本机保存的账号。登录 Key 使用 Android Keystore 的 AES-GCM 密钥加密，公钥固定校验仍在握手时执行。重开应用可以选回已保存的账号。
 
-## WebSocket 会话接口（JNI ABI 3）
+## WebSocket 会话接口（JNI ABI 5）
 
-- `openWebSocketSession(address, pinnedPublicKey, login)` 接受 UTF-8 服务端地址、32 字节可信公钥和序列化后的 `UserLoginRequest`。成功返回正数句柄，`-1` 表示参数无效，`-2` 表示发现的公钥与固定公钥不同，`-3` 表示握手或登录失败，`-4` 表示超时。
-- `receiveEvent(handle)` 在独立后台线程等待下一条 `PackageEvent`，连接结束或读取失败时返回 `null`。每个句柄只允许一个读取者。
+- `openWebSocketSession(address, pinnedPublicKey, login)` 接受 UTF-8 服务端地址、32 字节可信公钥和序列化后的 `UserLoginRequest`。成功返回正数句柄。`-3`（连接失败）和 `-4`（超时）可重试；`-1`（参数无效）、`-2`（固定公钥不匹配）、`-5`（登录验证失败）、`-6`（密码学验证失败）停止重试。
+- `receiveEvent(handle)` 在独立后台线程等待事件。返回首字节 `1` 时，后续字节是 `PackageEvent`；否则返回单字节状态：`2` 对端关闭、`3` 传输错误、`4` 本地关闭或句柄不存在、`5` 已有读取者。
 - `closeWebSocketSession(handle)` 可从另一个线程调用，结束阻塞的读取，可重复关闭。
 
-账号登录后先订阅，再读取会话列表；实时事件更新已知会话的最新序号和排序。遇到新会话或断线可手动刷新。切换账号会关闭旧 HTTP 和 WebSocket 句柄，并丢弃已排队的旧界面更新。
+登录后可先展示 HTTP 取得的会话列表。订阅成功后重新同步会话列表，发现未知会话的事件也会触发刷新。对端关闭或传输错误时，Java 管理器按 1、2、4、8、16、30 秒退避重连；切换账号会取消旧重连、关闭旧连接并丢弃旧通知。重连后尽量沿用已有 HTTP 会话，失效时才重新握手和登录，并按最后连续序号补拉当前聊天。
+
+`lingcat.LingCatNativeBridge` 对应 JNI 符号；`lingcat.LingCatClientManager` 持有会话句柄，独立读取事件，并在串行会话工作线程通知调用方。原型界面继续放在 `io.github.moonleeeaf.lingcat.prototype`，使用 Anvil。正式 UI 计划迁到 `io.github.moonleeeaf.lingcat`，届时引入 Material Design Components `com.google.android.material:material:1.12.0` 重新设计。
+
+业务请求沿用 v0.1 的 API 命名：`UserApi.login(client, …)`、`ChatApi.getMyChats(client)`、`ChatApi.getChatMessages(client, …)` 和 `ChatApi.sendChatMessage(client, …)`。这些 API 在串行会话工作线程调用，负责构造请求和校验响应。管理器负责通用 RPC 和会话恢复；只读请求在会话恢复后可重试一次，发送消息仍由调用方用原 `client_message_id` 重试。
 
 ## 文本聊天
 

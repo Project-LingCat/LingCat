@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../Shared/LingCat.Protocol/LingCat.Protocol.csproj" />
+  </ItemGroup>
+</Project>

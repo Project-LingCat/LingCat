@@ -3,6 +3,6 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../Shared/LingCat.Protocol/LingCat.Protocol.csproj" />
+    <ProjectReference Include="../LingCat.ClientProtocol/LingCat.ClientProtocol.csproj" />
   </ItemGroup>
 </Project>

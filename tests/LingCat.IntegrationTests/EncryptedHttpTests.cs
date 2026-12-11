@@ -454,7 +454,7 @@ public sealed class EncryptedHttpTests : IAsyncLifetime
         using var http = CreateClient();
         var endpoint = new UriBuilder(http.BaseAddress!) { Scheme = "ws", Path = WebSocketNoiseProtocol.Path }.Uri;
         using var wrongKey = Noise.KeyPair.Generate();
-        await Assert.ThrowsAsync<CryptographicException>(() => EncryptedWebSocketSession.ConnectAsync(
+        await Assert.ThrowsAsync<EndOfStreamException>(() => EncryptedWebSocketSession.ConnectAsync(
             endpoint, wrongKey.PublicKey, Login(_user, _loginKey).UserLogin));
         await Assert.ThrowsAsync<System.Security.Authentication.AuthenticationException>(() => EncryptedWebSocketSession.ConnectAsync(
             endpoint, _serverKey.PublicKey, Login(_user, _otherLoginKey).UserLogin));

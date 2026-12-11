@@ -1,6 +1,10 @@
 # 最小客户端
 
-`LingCat.Client.Cli` 直接引用 `LingCat.Protocol`，可连接根地址或子路径部署的服务器。
+`LingCat.Client.Cli` 引用 `LingCat.ClientProtocol` 的业务 API，并用 `LingCat.Protocol` 建立加密会话，可连接根地址或子路径部署的服务器。
+
+## 复用客户端 API
+
+`LingCat.ClientProtocol` 提供 `UserApi`、`ChatApi`，负责构造 Protobuf 请求和校验响应。客户端将会话的 `SendAsync` 传给这些 API，例如 `await ChatApi.GetMyChatsAsync(session.SendAsync)`。业务 API 只依赖 `SendRpcAsync` 委托，Blazor 可传入适用于其运行环境的传输实现。浏览器内运行时仍需接入兼容浏览器的 Noise 传输；JavaScript / TypeScript 客户端可用同一份 `rpc_v1.proto` 生成消息类。
 
 1. 按[服务端联调配置](transport-design.md#配置)生成传输密钥和账号密钥并启动服务。
 2. 运行下面的命令。首次连接时，通过独立可信渠道核对终端显示的公钥指纹，再输入 `yes`。Noise 握手成功后，客户端才保存公钥并提示输入登录 Key，输入不回显。

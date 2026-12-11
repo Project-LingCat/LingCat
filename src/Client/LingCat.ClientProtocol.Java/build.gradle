@@ -1,0 +1,38 @@
+plugins {
+    id 'java-library'
+}
+
+group = 'io.github.moonleeeaf'
+version = '0.1.0-prototype'
+
+repositories { mavenCentral() }
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+def protoDir = file('../../Shared/LingCat.Protocol')
+def protoFile = new File(protoDir, 'rpc_v1.proto')
+def protoExe = providers.gradleProperty('lingcatProtoc').orElse('protoc')
+def protoOutput = layout.buildDirectory.dir('generated/protoLite/java')
+def generateProtoLite = tasks.register('generateProtoLite', Exec) {
+    inputs.file(protoFile)
+    inputs.property('protoc', protoExe)
+    outputs.dir(protoOutput)
+    doFirst {
+        def output = protoOutput.get().asFile
+        project.delete(output)
+        output.mkdirs()
+        commandLine protoExe.get(), "-I=${protoDir}", "--java_out=lite:${output}", protoFile
+    }
+}
+
+sourceSets.main.java.srcDir protoOutput
+tasks.named('compileJava').configure { dependsOn generateProtoLite }
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+dependencies {
+    api 'com.google.protobuf:protobuf-javalite:4.37.0'
+    testImplementation 'junit:junit:4.13.2'
+}

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -12,9 +13,16 @@ namespace LingCat.AndroidNativeBridge;
 
 public static class NativeExports
 {
+    private const string Jni = "Java_lingcat_LingCatNativeBridge_";
+    private const byte MessageEvent = 1, PeerClosed = 2, TransportError = 3, LocalClosed = 4, ReaderBusy = 5;
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
     private static readonly ConcurrentDictionary<long, EncryptedHttpSession> Sessions = new();
-    private static readonly ConcurrentDictionary<long, EncryptedWebSocketSession> EventSessions = new();
+    private static readonly ConcurrentDictionary<long, EventSession> EventSessions = new();
+    private sealed class EventSession(EncryptedWebSocketSession socket)
+    {
+        public EncryptedWebSocketSession Socket { get; } = socket;
+        public int Reading;
+    }
     private static long _nextHandle;
 
 #if LINGCAT_ANDROID
@@ -25,10 +33,10 @@ public static class NativeExports
     public static int OnLoad(nint vm, nint reserved) => AndroidCryptoNative_InitLibraryOnLoad(vm, reserved);
 #endif
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_abiVersion")]
-    public static int AbiVersion(nint env, nint type) => 3;
+    [UnmanagedCallersOnly(EntryPoint = Jni + "abiVersion")]
+    public static int AbiVersion(nint env, nint type) => 5;
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_probe")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "probe")]
     public static int Probe(nint env, nint type, nint input)
     {
         try
@@ -45,7 +53,7 @@ public static class NativeExports
         catch (Exception) { return 2; }
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_checkServer")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "checkServer")]
     public static int CheckServer(nint env, nint type, nint address, nint key)
     {
         try
@@ -57,7 +65,7 @@ public static class NativeExports
         catch (Exception) { return 3; }
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_openHttpSession")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "openHttpSession")]
     public static long OpenHttpSession(nint env, nint type, nint address, nint key)
     {
         EncryptedHttpSession? session = null;
@@ -74,7 +82,7 @@ public static class NativeExports
         finally { session?.Dispose(); }
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_sendHttpRequest")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "sendHttpRequest")]
     public static nint SendHttpRequest(nint env, nint type, long handle, nint request)
     {
         try
@@ -96,7 +104,7 @@ public static class NativeExports
         }
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_closeHttpSession")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "closeHttpSession")]
     public static void CloseHttpSession(nint env, nint type, long handle) => Close(handle);
 
     private static void Close(long handle)
@@ -104,7 +112,7 @@ public static class NativeExports
         if (Sessions.TryRemove(handle, out var session)) session.Dispose();
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_openWebSocketSession")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "openWebSocketSession")]
     public static long OpenWebSocketSession(nint env, nint type, nint address, nint key, nint credentials)
     {
         EncryptedWebSocketSession? session = null;
@@ -131,36 +139,48 @@ public static class NativeExports
             finally { login.LoginKey = ByteString.Empty; }
 
             var handle = Interlocked.Increment(ref _nextHandle);
-            if (handle <= 0 || !EventSessions.TryAdd(handle, session)) return -3;
+            if (handle <= 0 || !EventSessions.TryAdd(handle, new EventSession(session))) return -3;
             session = null;
             return handle;
         }
         catch (ArgumentException) { return -1; }
         catch (OperationCanceledException) { return -4; }
+        catch (AuthenticationException) { return -5; }
+        catch (CryptographicException) { return -6; }
         catch (Exception) { return -3; }
         finally { session?.Dispose(); }
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_receiveEvent")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "receiveEvent")]
     public static nint ReceiveEvent(nint env, nint type, long handle)
     {
+        if (!EventSessions.TryGetValue(handle, out var session)) return JniByteArray.Write(env, [LocalClosed]);
+        if (Interlocked.Exchange(ref session.Reading, 1) != 0) return JniByteArray.Write(env, [ReaderBusy]);
+        byte end = PeerClosed;
         try
         {
-            if (!EventSessions.TryGetValue(handle, out var session)) return 0;
-            var packet = session.ReceiveAsync().GetAwaiter().GetResult();
-            if (packet is not null) return JniByteArray.Write(env, packet.ToByteArray());
+            var packet = session.Socket.ReceiveAsync().GetAwaiter().GetResult();
+            if (packet is not null)
+            {
+                var frame = new byte[1 + packet.CalculateSize()];
+                frame[0] = MessageEvent;
+                packet.WriteTo(frame.AsSpan(1));
+                return JniByteArray.Write(env, frame);
+            }
         }
-        catch (Exception) { }
-        CloseEvents(handle);
-        return 0;
+        catch (Exception) { end = TransportError; }
+        finally { Volatile.Write(ref session.Reading, 0); }
+        return JniByteArray.Write(env, [CloseEvents(handle) ? end : LocalClosed]);
     }
 
-    [UnmanagedCallersOnly(EntryPoint = "Java_io_github_moonleeeaf_lingcat_prototype_NativeBridge_closeWebSocketSession")]
+    [UnmanagedCallersOnly(EntryPoint = Jni + "closeWebSocketSession")]
     public static void CloseWebSocketSession(nint env, nint type, long handle) => CloseEvents(handle);
 
-    private static void CloseEvents(long handle)
+    private static bool CloseEvents(long handle)
     {
-        if (EventSessions.TryRemove(handle, out var session)) session.Dispose();
+        if (!EventSessions.TryRemove(handle, out var session)) return false;
+        session.Socket.Dispose();
+        return true;
     }
 
     private static EncryptedHttpSession Connect(nint env, nint address, nint key)

@@ -18,13 +18,8 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    sourceSets.main.java.srcDir layout.buildDirectory.dir('generated/protoLite/java')
 }
 
-def protoDir = rootProject.file('../../Shared/LingCat.Protocol')
-def protoFile = new File(protoDir, 'rpc_v1.proto')
-def protoExe = providers.gradleProperty('lingcatProtoc').orElse('protoc')
-def protoOutput = layout.buildDirectory.dir('generated/protoLite/java')
 def nativePublishDir = providers.gradleProperty('lingcatNativeDir')
 
 if (nativePublishDir.isPresent()) {
@@ -53,21 +48,8 @@ if (nativePublishDir.isPresent()) {
     tasks.named('preBuild').configure { dependsOn prepareNative }
 }
 
-def generateProtoLite = tasks.register('generateProtoLite', Exec) {
-    inputs.file(protoFile)
-    inputs.property('protoc', protoExe)
-    outputs.dir(protoOutput)
-    doFirst {
-        def output = protoOutput.get().asFile
-        project.delete(output)
-        output.mkdirs()
-        commandLine protoExe.get(), "-I=${protoDir}", "--java_out=lite:${output}", protoFile
-    }
-}
-tasks.named('preBuild').configure { dependsOn generateProtoLite }
-
 dependencies {
     implementation 'co.trikita:anvil-sdk15:0.5.0'
-    implementation 'com.google.protobuf:protobuf-javalite:4.37.0'
+    implementation 'io.github.moonleeeaf:lingcat-client-protocol:0.1.0-prototype'
     testImplementation 'junit:junit:4.13.2'
 }

@@ -36,15 +36,18 @@ public sealed class EncryptedWebSocketSession : IDisposable
             await socket.ConnectAsync(endpoint, ct);
             await WebSocketNoiseProtocol.SendAsync(socket, initial, ct);
             var reply = await WebSocketNoiseProtocol.ReceiveAsync(socket, WebSocketNoiseProtocol.HandshakeSize, ct);
-            if (reply?.Length != WebSocketNoiseProtocol.HandshakeSize) throw new CryptographicException("Noise handshake failed.");
+            if (reply is null) throw new EndOfStreamException("WebSocket closed during handshake.");
+            if (reply.Length != WebSocketNoiseProtocol.HandshakeSize) throw new CryptographicException("Noise handshake failed.");
             HttpNoiseProtocol.ValidatePublicKey(reply.AsSpan(0, 32));
             (_, _, transport) = handshake.ReadMessage(reply, []);
 
             var request = new PackageRequest { RequestId = Guid.NewGuid().ToString("N"), UserLogin = login };
             await WebSocketNoiseProtocol.SendAsync(socket, HttpNoiseProtocol.Encrypt(transport, request), ct);
             var record = await WebSocketNoiseProtocol.ReceiveAsync(socket, HttpNoiseProtocol.MaxRecordSize, ct);
-            if (record is null) throw new AuthenticationException("WebSocket closed during login.");
+            if (record is null) throw new EndOfStreamException("WebSocket closed during login.");
             var result = HttpNoiseProtocol.Decrypt(transport, record, PackageResponse.Parser);
+            if (result.RequestId == request.RequestId && result.Error?.Code == RpcError.Busy)
+                throw new IOException("WebSocket server is busy.");
             if (result.RequestId != request.RequestId || result.UserLogin is not { } user
                 || !Guid.TryParse(user.UserId, out var authenticated) || !Guid.TryParse(login.UserId, out var requested)
                 || authenticated != requested)

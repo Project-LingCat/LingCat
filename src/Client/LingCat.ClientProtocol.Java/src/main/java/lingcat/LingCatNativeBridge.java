@@ -1,9 +1,16 @@
-package io.github.moonleeeaf.lingcat.prototype;
+package lingcat;
 
-final class NativeBridge {
+// Its platform-specific libraries are supplied by the host application.
+final class LingCatNativeBridge {
     static { System.loadLibrary("sodium"); System.loadLibrary("lingcat_native"); }
 
-    private NativeBridge() { }
+    private LingCatNativeBridge() { }
+
+    static final int EVENT_MESSAGE = 1;
+    static final int EVENT_PEER_CLOSED = 2;
+    static final int EVENT_TRANSPORT_ERROR = 3;
+    static final int EVENT_LOCAL_CLOSED = 4;
+    static final int EVENT_READER_BUSY = 5;
 
     static native int abiVersion();
     static native int probe(byte[] request);
